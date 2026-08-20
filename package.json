@@ -1,0 +1,17 @@
+{
+  "name": "pingpoint-freight-mcp",
+  "private": true,
+  "description": "PingPoint freight tracking for AI agents: MCP server and TypeScript SDK for live truck GPS load visibility.",
+  "license": "MIT",
+  "workspaces": [
+    "packages/agent-sdk",
+    "packages/mcp"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "test": "npm run test --workspaces"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

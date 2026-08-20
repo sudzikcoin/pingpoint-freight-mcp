@@ -1,0 +1,149 @@
+# @suverselabs/pingpoint-mcp
+
+MCP server that gives an AI agent a **live truck GPS position**: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and confirm delivery.
+
+## Install
+
+Claude Code, one line:
+
+```bash
+claude mcp add pingpoint --env PINGPOINT_AGENT_KEY=sup_agent_… -- npx -y @suverselabs/pingpoint-mcp
+```
+
+Or add to your MCP config (Claude Desktop: `claude_desktop_config.json`; Claude Code: `.mcp.json`; any MCP-capable agent works the same way):
+
+```json
+{
+  "mcpServers": {
+    "pingpoint": {
+      "command": "npx",
+      "args": ["-y", "@suverselabs/pingpoint-mcp"],
+      "env": {
+        "PINGPOINT_AGENT_KEY": "sup_agent_…"
+      }
+    }
+  }
+}
+```
+
+Restart the agent and the tools appear.
+
+## Tools
+
+| Tool | What it does | Returns | Price |
+|---|---|---|---|
+| `create_load` | Creates a freight load (multi-stop supported); PingPoint texts the driver app link to `driverPhone` | `loadNumber`, public `trackingLink`, driver web/app links, dedup flag | $0.65 |
+| `get_load_position` | Live state of a load by load number | status, GPS track (last 500 points), stops with arrive/depart timestamps, distance covered, on-time flag, dwell times, ETA block | $0.02 |
+| `get_trip_stats` | Post-trip summary over the whole GPS trip (best on a DELIVERED load) | `stats` with distance, duration, avg/max speed, hard accel/brake counts, city/highway/parked/night shares, GPS coverage, first/last ping | $0.02 |
+| `update_load_status` | Explicit status override — **intentionally closed**, see below | HTTP 410 `STATUS_DOOR_CLOSED` | free |
+| `confirm_delivery` | Records the BOL (proof of delivery) and flips a load at its delivery stop to DELIVERED | `{ ok, oldStatus, newStatus: "DELIVERED" }` | free |
+| `get_pricing` | Current USD price list for agent operations | `{ currency, prices }` | free |
+| `get_balance` | Prepaid balance that pays for creates and position reads | `{ currency, balanceUsd }` | free |
+
+**Why `update_load_status` answers 410.** PingPoint drives load statuses itself, from driver GPS and geofence events — external status writes are closed on purpose, and the endpoint answers `410 STATUS_DOOR_CLOSED`. Treat that as a data-integrity guarantee: a status you read was never hand-set by anyone; it is backed by actually recorded position.
+
+Required to create a load: `driverPhone` (E.164 — the driver app link is sent to that number) plus `pickups` and `deliveries` arrays; every stop needs `address`, `city`, `state`, `zip`. Everything else is optional. `customerRef` doubles as a dedup key; pass the same `idempotencyKey` on retries so the balance is charged at most once.
+
+## Example — "where is my load?"
+
+`get_load_position` with `{ "loadNumber": "LD-2026-042317" }` returns:
+
+```json
+{
+  "loadNumber": "LD-2026-042317",
+  "pingpointLoadId": "6f1c2d3e-8a45-4b9c-9d10-2e5f7a8b9c01",
+  "status": "IN_TRANSIT",
+  "createdAt": "2026-08-18T14:02:11.000Z",
+  "deliveredAt": null,
+  "distanceMiles": 412.7,
+  "onTime": null,
+  "delayMinutes": null,
+  "pickupDwellMinutes": 38,
+  "deliveryDwellMinutes": null,
+  "stops": [
+    { "type": "PICKUP", "sequence": 1, "city": "Claremore", "state": "OK",
+      "windowFrom": "2026-08-18T15:00:00.000Z", "windowTo": "2026-08-18T19:00:00.000Z",
+      "arrivedAt": "2026-08-18T15:47:31.000Z", "departedAt": "2026-08-18T16:25:09.000Z" },
+    { "type": "DELIVERY", "sequence": 2, "city": "Charlotte", "state": "NC",
+      "windowFrom": "2026-08-20T12:00:00.000Z", "windowTo": "2026-08-20T16:00:00.000Z",
+      "arrivedAt": null, "departedAt": null }
+  ],
+  "gpsTrack": [
+    { "lat": 36.3126, "lng": -95.6161, "speed": null, "heading": null, "ts": "2026-08-18T16:25:09.000Z" },
+    { "lat": 35.4676, "lng": -94.3579, "speed": null, "heading": null, "ts": "2026-08-18T18:55:42.000Z" }
+  ],
+  "pingCount": 214,
+  "eta": {
+    "nextStop": { "type": "DELIVERY", "sequence": 2, "city": "Charlotte", "state": "NC" },
+    "receivingWindow": { "from": "2026-08-20T12:00:00.000Z", "to": "2026-08-20T16:00:00.000Z" },
+    "distanceToNextStopMi": 611.4,
+    "driveTimeHours": 11.2,
+    "moving": true,
+    "stoppedForMinutes": null,
+    "etaWindow": { "from": "2026-08-20T13:05:00.000Z", "to": "2026-08-20T15:40:00.000Z" },
+    "tracking": { "state": "pinging", "noDataForMinutes": null },
+    "reason": null
+  }
+}
+```
+
+(`gpsTrack` shortened here; the API returns up to the last 500 points.)
+
+## Example — "how did the trip go?"
+
+`get_load_position` answers "where is the truck **now**"; `get_trip_stats` answers "how did the **finished** trip go". On a DELIVERED load, `get_trip_stats` with `{ "loadNumber": "LD-2026-051784" }` returns:
+
+```json
+{
+  "loadNumber": "LD-2026-051784",
+  "loadId": "3b9f6a2e-1c47-4d8a-9e02-7f5b1c8d4a63",
+  "stats": {
+    "dataPoints": 4785,
+    "durationSeconds": 69329,
+    "estimatedDistanceMiles": 486.591,
+    "avgSpeedMph": 25.27,
+    "maxSpeedMph": 88.22,
+    "hardAccelCount": 280,
+    "hardBrakeCount": 168,
+    "cityMilesPct": 9.96,
+    "highwayMilesPct": 88.65,
+    "parkedTimePct": 53.65,
+    "nightPct": 44.7,
+    "coveragePct": 100,
+    "firstAt": "2026-08-18T16:53:25.000Z",
+    "lastAt": "2026-08-19T12:08:54.000Z"
+  }
+}
+```
+
+Distances are miles, speeds are mph, percentages are 0–100, timestamps are UTC.
+
+## Getting a key
+
+1. Sign up at [pingpoint.suverse.io](https://pingpoint.suverse.io) (e-mail or Google/GitHub).
+2. In the cabinet open **Integrations → Agent API** and press **Issue key**.
+3. The `sup_agent_…` key arrives by e-mail. PingPoint never stores the secret — if it's lost, re-issue from the same page.
+
+Free operations work at zero balance. Paid ones debit your prepaid balance (top up in the cabinet, **Billing**); when it can't cover a call you get `402 INSUFFICIENT_FUNDS` and nothing is charged.
+
+## Pricing
+
+| Operation | Price |
+|---|---|
+| Create a load | $0.65 |
+| Read load position | $0.02 per request |
+| Trip summary stats | $0.02 per request |
+| Update load status | free (endpoint intentionally closed — 410) |
+| Confirm delivery | free |
+| Pricing / balance | free |
+
+## Environment
+
+| Variable | Meaning |
+|---|---|
+| `PINGPOINT_AGENT_KEY` | **Required.** Your `sup_agent_…` key. |
+| `PINGPOINT_BASE_URL` | Optional. Defaults to `https://api.suverse.io`. |
+
+Built on [`@suverselabs/pingpoint-sdk`](https://www.npmjs.com/package/@suverselabs/pingpoint-sdk) — same contract, one implementation. Node ≥ 18.
+
+Full API documentation: **https://pingpoint.suverse.io/docs**

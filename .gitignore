@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Environment / secrets
+.env
+.env.*
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Test / coverage artifacts
+coverage/
+test-results/
+.vitest/
+
+# Packaging artifacts
+*.tgz
+
+# Documents and images (docs/img/ is the only allowed image location)
+*.pdf
+*.jpg
+*.jpeg
+*.png
+!docs/img/*.png
+!docs/img/*.jpg
+!docs/img/*.jpeg
+
+# Never ever
+uploads/
+attached_assets/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/

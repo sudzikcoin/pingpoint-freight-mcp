@@ -1,0 +1,63 @@
+{
+  "name": "@suverselabs/pingpoint-sdk",
+  "version": "0.3.1",
+  "description": "TypeScript SDK for PingPoint freight tracking: live truck GPS and load visibility for logistics over one API key. Create a freight load, the driver joins from an SMS link in about a minute (no ELD provider, no annual contract), then read live position, GPS track, stop timeline and ETA, pull post-trip summary stats, and confirm delivery. Load statuses advance automatically from GPS geofencing — they can never be hand-set. Typed errors, idempotent retries, zero runtime dependencies. Prepaid per-call pricing: $0.65 per load, $0.02 per position or trip-stats read.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "freight",
+    "logistics",
+    "trucking",
+    "freight-tracking",
+    "load-tracking",
+    "freight-visibility",
+    "driver-location",
+    "gps",
+    "telematics",
+    "eld",
+    "carbon-footprint",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "claude",
+    "typescript"
+  ],
+  "homepage": "https://pingpoint.suverse.io/docs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sudzikcoin/pingpoint-freight-mcp.git",
+    "directory": "packages/agent-sdk"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "tsup": "^8.3.5",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "name": "@suverselabs/pingpoint-mcp",
+  "version": "0.3.1",
+  "description": "MCP server for freight tracking: gives AI agents live truck GPS and load visibility in US trucking. The agent creates a freight load, the driver joins from an SMS link in about a minute (no ELD provider, no annual contract), then the agent reads live position, GPS track, stop timeline and ETA, pulls post-trip summary stats, and confirms delivery. Load statuses advance automatically from GPS geofencing — a position can never be faked by hand. Prepaid per-call pricing: $0.65 per load, $0.02 per position or trip-stats read.",
+  "mcpName": "io.github.sudzikcoin/pingpoint",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "pingpoint-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --clean && node -e \"const fs=require('fs');const p='dist/index.js';const s=fs.readFileSync(p,'utf8');if(!s.startsWith('#!'))fs.writeFileSync(p,'#!/usr/bin/env node\\n'+s);fs.chmodSync(p,0o755)\"",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "freight",
+    "logistics",
+    "trucking",
+    "freight-tracking",
+    "load-tracking",
+    "freight-visibility",
+    "driver-location",
+    "gps",
+    "telematics",
+    "eld",
+    "carbon-footprint",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "claude",
+    "typescript"
+  ],
+  "homepage": "https://pingpoint.suverse.io/docs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sudzikcoin/pingpoint-freight-mcp.git",
+    "directory": "packages/mcp"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@suverselabs/pingpoint-sdk": "^0.3.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "tsup": "^8.3.5",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8"
+  }
+}

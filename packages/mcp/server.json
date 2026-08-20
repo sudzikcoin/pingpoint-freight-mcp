@@ -1,0 +1,39 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sudzikcoin/pingpoint",
+  "description": "Live truck GPS tracking: create loads, read position, ETA and trip stats, confirm delivery.",
+  "repository": {
+    "url": "https://github.com/sudzikcoin/pingpoint-freight-mcp",
+    "source": "github",
+    "subfolder": "packages/mcp"
+  },
+  "websiteUrl": "https://pingpoint.suverse.io/docs",
+  "version": "0.3.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@suverselabs/pingpoint-mcp",
+      "version": "0.3.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PINGPOINT_AGENT_KEY",
+          "description": "PingPoint Agent API key (sup_agent_...), issued in the cabinet: Integrations -> Agent API",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "PINGPOINT_BASE_URL",
+          "description": "Override for the PingPoint Agent API base URL (default https://api.suverse.io)",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
