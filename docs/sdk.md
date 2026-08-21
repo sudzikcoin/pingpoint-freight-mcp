@@ -52,23 +52,23 @@ Aggregated summary over every recorded ping — meant for a DELIVERED load; mid-
 
 Throws: `NotFoundError`, `ForbiddenError`, `InsufficientFundsError`, `UnknownBrokerError`.
 
-### `updateStatus(loadNumber, status)` — intentionally closed
+### `cancelLoad(loadNumber)` — free
+
+```ts
+cancelLoad(loadNumber: string): Promise<CancelLoadResult>
+```
+
+Cancels the load: status `CANCELLED`, tracking stops, further driver pings are refused. Nothing is deleted — stops and the GPS track recorded so far stay readable. No refund for what was already spent. Idempotent: a repeat call answers `{ ok: true, idempotent: true }`.
+
+Throws: `LoadAlreadyDeliveredError` (409 — delivered is final, don't retry), `NotFoundError`, `ForbiddenError`.
+
+### `updateStatus(loadNumber, status)` — not part of the API
 
 ```ts
 updateStatus(loadNumber: string, status: LoadStatus): Promise<UpdateStatusResult>
 ```
 
-Always throws `ApiError` with `.status === 410` (`body.code: "STATUS_DOOR_CLOSED"`). Statuses advance automatically from GPS and geofence events; see [tools/update_load_status.md](tools/update_load_status.md).
-
-### `confirmDelivery(loadNumber, options?)` — free
-
-```ts
-confirmDelivery(loadNumber: string, options?: { bolReceivedAt?: string | Date }): Promise<ConfirmDeliveryResult>
-```
-
-Flips a load at its delivery stop to DELIVERED and records the BOL timestamp (`bolReceivedAt` defaults to now; a `Date` is serialized to ISO). Idempotent on already-DELIVERED loads (`idempotent: true`).
-
-Throws: `DeliveryNotReadyError` (don't retry — the load completes automatically when the truck departs the delivery zone), `NotFoundError`, `ForbiddenError`.
+Always throws `ApiError` with `.status === 501` (`body.code: "OPERATION_NOT_AVAILABLE"`). Statuses advance automatically from GPS and geofence events; see [tools/update_load_status.md](tools/update_load_status.md).
 
 ### `getPricing()` — free
 
@@ -76,7 +76,7 @@ Throws: `DeliveryNotReadyError` (don't retry — the load completes automaticall
 getPricing(): Promise<Pricing>
 ```
 
-Live USD price list (`load_create`, `position_read`, `trip_stats`, `status_update`, `delivery_confirm`, …). Never hardcode prices.
+Live USD price list (`load_create`, `position_read`, `trip_stats`, `cancel`, …). Never hardcode prices.
 
 ### `getBalance()` — free
 
@@ -85,6 +85,8 @@ getBalance(): Promise<Balance>
 ```
 
 Prepaid USD balance. A `402` on a paid call means nothing was charged.
+
+On load creation the gateway wraps the body — the machine code arrives in `upstreamCode` and the original body in `upstream`. The SDK unwraps both shapes, so the typed errors above are the same either way.
 
 ## Errors
 
@@ -98,10 +100,11 @@ Every non-2xx answer throws a subclass of `PingPointAgentError` with `.status` (
 | `ForbiddenError` | 403 | | Load belongs to another account. |
 | `NotFoundError` | 404 | | No such load. |
 | `UnknownBrokerError` | 422 | `brokerEmail?` | Key's account not registered. |
-| `DeliveryNotReadyError` | 422 | `loadStatus?` | Don't retry. |
+| `LoadAlreadyDeliveredError` | 409 | `loadStatus?` | Cancel on a delivered load. Don't retry. |
+| `TooManyStopsError` | 400 | `limits?`, `received?` | Over 2 pickups or 3 deliveries. Nothing created. |
 | `BillingUnavailableError` | 503 | | Nothing charged; retry later. |
-| `ApiError` | any other | | Includes the intentional 410 from `updateStatus`; `status: 0` = network failure. |
+| `ApiError` | any other | | Includes the 501 from `updateStatus`; `status: 0` = network failure. |
 
 ## Exported types
 
-`StopInput`, `CreateLoadInput`, `CreateLoadResult`, `DriverResolution`, `LoadStatus`, `LoadPosition`, `PositionStop`, `GpsPoint`, `TripStats`, `TripStatsResult`, `UpdateStatusResult`, `ConfirmDeliveryResult`, `Pricing`, `Balance`, `PingPointAgentOptions`.
+`StopInput`, `CreateLoadInput`, `CreateLoadResult`, `DriverResolution`, `LoadStatus`, `LoadPosition`, `PositionStop`, `GpsPoint`, `TripStats`, `TripStatsResult`, `UpdateStatusResult`, `CancelLoadResult`, `Pricing`, `Balance`, `PingPointAgentOptions`.

@@ -12,7 +12,8 @@ import { z } from "zod";
 import {
   PingPointAgent,
   PingPointAgentError,
-  DeliveryNotReadyError,
+  LoadAlreadyDeliveredError,
+  TooManyStopsError,
   InsufficientFundsError,
 } from "@suverselabs/pingpoint-sdk";
 
@@ -31,7 +32,7 @@ const agent = new PingPointAgent({
   baseUrl: process.env.PINGPOINT_BASE_URL || undefined,
 });
 
-const server = new McpServer({ name: "pingpoint", version: "0.3.0" });
+const server = new McpServer({ name: "pingpoint", version: "0.4.0" });
 
 const stopSchema = z.object({
   address: z.string().describe("Street address"),
@@ -39,7 +40,14 @@ const stopSchema = z.object({
   state: z.string().describe("Two-letter US state code, e.g. TX"),
   zip: z.string().describe("ZIP code"),
   facilityName: z.string().optional().describe("Facility name shown to the driver; defaults to the street address"),
-  date: z.string().optional().describe("Planned window start, ISO 8601"),
+  date: z.string().optional().describe("Window START, ISO 8601"),
+  dateTo: z
+    .string()
+    .optional()
+    .describe(
+      "Window END, ISO 8601. onTime and delayMinutes are measured against the dateTo of the LAST delivery stop — " +
+        "without it both stay null. Must not be earlier than date.",
+    ),
   lat: z.number().optional().describe("Pre-geocoded latitude (only used together with lng)"),
   lng: z.number().optional().describe("Pre-geocoded longitude (only used together with lat)"),
 });
@@ -49,15 +57,29 @@ function ok(data: unknown) {
 }
 
 function fail(err: unknown) {
-  if (err instanceof DeliveryNotReadyError) {
+  if (err instanceof LoadAlreadyDeliveredError) {
     return {
       isError: true,
       content: [
         {
           type: "text" as const,
           text:
-            `DeliveryNotReady: the load is not at its delivery stop yet (current status: ${err.loadStatus ?? "unknown"}). ` +
-            "Do NOT retry — the load completes automatically when the truck departs the delivery zone.",
+            `LoadAlreadyDelivered: the load is already ${err.loadStatus ?? "DELIVERED"} and cannot be cancelled. ` +
+            "Do NOT retry — delivered is final.",
+        },
+      ],
+    };
+  }
+  if (err instanceof TooManyStopsError) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text" as const,
+          text:
+            "TooManyStops: a load takes at most 2 pickups and 3 deliveries " +
+            `(this request had ${err.received?.pickups ?? "?"} pickups and ${err.received?.deliveries ?? "?"} deliveries). ` +
+            "Nothing was created and nothing was charged — split the shipment across loads.",
         },
       ],
     };
@@ -97,14 +119,16 @@ server.registerTool(
       "Create a freight load under the broker account tied to your key and get a public tracking link plus a driver app link. " +
       "Costs $0.65 from the broker's prepaid balance. Use when the user wants to dispatch or register a new shipment. " +
       "Required: driverPhone (E.164 — the driver link is sent to this number by PingPoint), pickups and deliveries arrays; " +
-      "every stop needs address, city, state, zip (facilityName optional). A load may have several pickups and several deliveries. " +
+      "every stop needs address, city, state, zip (facilityName optional). A load takes 1-2 pickups and 1-3 deliveries; " +
+      "array order is the stop sequence and stops cannot be added later. Per stop, date is the window start and dateTo the " +
+      "window end — onTime is measured against the dateTo of the last delivery. " +
       "Optional: shipperName, carrierName, equipmentType, customerRef (dedup key — re-sending the same customerRef returns the " +
       "existing load instead of creating a duplicate), rate, miles, weight, truckNumber. " +
       "Never call twice for the same shipment; when retrying after a failure pass the same idempotencyKey.",
     inputSchema: {
       driverPhone: z.string().describe("Driver's phone in E.164, e.g. +14155551234. The load link is sent here."),
-      pickups: z.array(stopSchema).min(1).describe("Pickup stops in order"),
-      deliveries: z.array(stopSchema).min(1).describe("Delivery stops in order"),
+      pickups: z.array(stopSchema).min(1).max(2).describe("Pickup stops in order. 1-2 per load."),
+      deliveries: z.array(stopSchema).min(1).max(3).describe("Delivery stops in order. 1-3 per load."),
       shipperName: z.string().optional(),
       carrierName: z.string().optional(),
       equipmentType: z.string().optional().describe("e.g. VAN, REEFER, FLATBED"),
@@ -175,16 +199,16 @@ server.registerTool(
 server.registerTool(
   "update_load_status",
   {
-    title: "Update load status (closed — statuses are GPS-verified)",
+    title: "Update load status (not available — statuses are GPS-verified)",
     description:
-      "Deliberately closed: every call returns 410 STATUS_DOOR_CLOSED. PingPoint owns the load lifecycle — " +
-      "statuses advance automatically from driver GPS and geofence events (PLANNED → AT_PICKUP → IN_TRANSIT → DELIVERED), " +
-      "so a status can never be hand-set or spoofed: every status you read from get_load_position is backed by the " +
-      "truck's recorded position. Do not call this to move a load along. When the BOL is in hand, use confirm_delivery; " +
-      "anything else is done by the broker in the PingPoint cabinet.",
+      "Not part of the API: every call returns 501 OPERATION_NOT_AVAILABLE. PingPoint owns the load lifecycle — " +
+      "statuses advance automatically from driver GPS and geofence events (PLANNED → AT_PICKUP → IN_TRANSIT → " +
+      "AT_DELIVERY → DELIVERED), so a status can never be hand-set or spoofed: every status you read from " +
+      "get_load_position is backed by the truck's recorded position. Do not call this to move a load along. " +
+      "To stop a load the user no longer needs, use cancel_load.",
     inputSchema: {
       loadNumber: z.string(),
-      status: z.enum(["PLANNED", "AT_PICKUP", "IN_TRANSIT", "DELIVERED", "CANCELLED"]),
+      status: z.enum(["PLANNED", "AT_PICKUP", "IN_TRANSIT", "AT_DELIVERY", "DELIVERED", "CANCELLED"]),
     },
   },
   async ({ loadNumber, status }) => {
@@ -197,22 +221,22 @@ server.registerTool(
 );
 
 server.registerTool(
-  "confirm_delivery",
+  "cancel_load",
   {
-    title: "Confirm delivery (BOL received)",
+    title: "Cancel a load",
     description:
-      "Confirm delivery for a load that is at its delivery stop: flips it to DELIVERED and records the BOL timestamp. Free. " +
-      "Idempotent: confirming an already-DELIVERED load just records the timestamp. " +
-      "Use when the user reports the BOL (proof of delivery) is in hand. " +
-      "If it fails with DeliveryNotReady, do not retry — the load completes automatically when the truck departs the delivery zone.",
+      "Cancel a load the user no longer needs: the status becomes CANCELLED and tracking stops — further driver pings " +
+      "are refused and the load leaves the driver app. Free. Nothing is deleted: the load, its stops and the GPS track " +
+      "recorded so far stay readable. Money already spent on creating the load and on position reads is NOT refunded, " +
+      "so say that plainly if the user expects one. Idempotent: cancelling an already-cancelled load changes nothing. " +
+      "A DELIVERED load cannot be cancelled — that answers LoadAlreadyDelivered and retrying will not help.",
     inputSchema: {
       loadNumber: z.string(),
-      bolReceivedAt: z.string().optional().describe("When the BOL was received, ISO 8601. Defaults to now."),
     },
   },
-  async ({ loadNumber, bolReceivedAt }) => {
+  async ({ loadNumber }) => {
     try {
-      return ok(await agent.confirmDelivery(loadNumber, { bolReceivedAt }));
+      return ok(await agent.cancelLoad(loadNumber));
     } catch (err) {
       return fail(err);
     }
@@ -224,7 +248,7 @@ server.registerTool(
   {
     title: "Get operation prices",
     description:
-      "Current USD price list for agent operations (load_create, position_read, trip_stats, status_update, delivery_confirm). Free. " +
+      "Current USD price list for agent operations (load_create, position_read, trip_stats, cancel). Free. " +
       "Use when the user asks what an action costs, or before cost-sensitive bulk work.",
     inputSchema: {},
   },

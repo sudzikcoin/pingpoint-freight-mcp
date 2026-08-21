@@ -35,15 +35,15 @@ Every pickup and delivery stop gets a geofence around its geocoded coordinates. 
 
 ```text
 PLANNED --> AT_PICKUP --> IN_TRANSIT --> AT_DELIVERY --> DELIVERED
-        (enter pickup  (leave pickup  (enter delivery  (leave delivery
-         zone)          zone)          zone)            zone, or free
-                                                        delivery-confirm
-                                                        while at the stop)
+        (enter first   (leave first   (enter last      (leave last
+         stop's zone)   stop's zone)   stop's zone)     stop's zone)
 ```
 
 - **Arrival** (`arrivedAt` on the stop) is recorded when the truck enters the stop's zone.
 - **Departure** (`departedAt`) is recorded when it genuinely leaves. Departure detection uses hysteresis — a fix drifting near the boundary, or GPS jitter while parked inside the zone, does not fire a false depart; the truck has to actually move out.
-- **Delivery**: entering the delivery zone sets `AT_DELIVERY`; `DELIVERED` is set when the truck departs the final delivery zone, or earlier via the free `delivery-confirm` call (BOL in hand) once the truck is at the stop. Confirming before arrival answers `422` and should not be retried — the lifecycle completes on its own.
+- **Delivery**: entering the last stop's zone sets `AT_DELIVERY`; `DELIVERED` is set when the truck departs it. There is no manual shortcut — the lifecycle completes on its own.
+- **Multi-stop loads**: only the ends move the load's status. Departing the **first** stop sets `IN_TRANSIT`, arriving at the **last** sets `AT_DELIVERY`, departing it sets `DELIVERED` — whatever the type of that stop. Middle stops record their own `arrivedAt`/`departedAt` and leave the status alone.
+- **Thresholds**: the default zone radius is 3200 m; fixes with accuracy worse than 150 m are ignored for geofencing; arrival fires immediately at 50 m accuracy or better, otherwise after two consecutive fixes inside the zone; departure needs the truck past the radius plus hysteresis (the larger of 100 m and a third of the radius) and at least 60 seconds after arrival.
 
 ## Where the timestamps come from
 
@@ -51,7 +51,7 @@ PLANNED --> AT_PICKUP --> IN_TRANSIT --> AT_DELIVERY --> DELIVERED
 |---|---|
 | `gpsTrack[].ts` | The position fix itself. |
 | `stops[].arrivedAt` / `departedAt` | Geofence enter/exit events. |
-| `deliveredAt` | The delivery transition (departure from the final delivery zone, or delivery-confirm). |
+| `deliveredAt` | The delivery transition (departure from the last stop's zone). |
 | `onTime` / `delayMinutes` | Delivered-at compared to the delivery window (15 min grace). |
 | Trip-stats `firstAt` / `lastAt` | First and last recorded ping of the load. |
 
@@ -59,7 +59,7 @@ All timestamps are UTC ISO 8601.
 
 ## Why statuses can't be written from outside
 
-`PATCH /v1/agent/loads/{loadNumber}/status` always answers `410 STATUS_DOOR_CLOSED`. This is deliberate. If external writers could set statuses, a status would mean "someone said so". With the door closed, a status means "the recorded position implies so" — every `AT_PICKUP`, `IN_TRANSIT`, `DELIVERED` you read is backed by GPS and geofence events, never by a keyboard. The one manual affordance is `delivery-confirm`, and even it is gated by position: it only works once the truck is actually at its delivery stop.
+`PATCH /v1/agent/loads/{loadNumber}/status` always answers `501 OPERATION_NOT_AVAILABLE`. This is deliberate. If external writers could set statuses, a status would mean "someone said so". Without that door, a status means "the recorded position implies so" — every `AT_PICKUP`, `IN_TRANSIT`, `DELIVERED` you read is backed by GPS and geofence events, never by a keyboard. There is no manual affordance at all: delivery confirmation belongs to the carrier flow (the carrier files the BOL over Telegram) and answers `501` on this surface too. The only lifecycle call a vendor makes is `cancel_load`, and it can only stop a load — never mark one done.
 
 For the consumer this converts load status from a claim into evidence — useful when the status feeds automated billing, detention disputes or customer notifications.
 

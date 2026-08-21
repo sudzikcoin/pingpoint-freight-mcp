@@ -20,8 +20,8 @@ Creates a freight load under the account tied to your key and returns a public t
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `driverPhone` | string | yes | Driver's phone in E.164, e.g. `+14155551234`. The driver link is sent to this number by SMS. |
-| `pickups` | array of stops | yes, ≥ 1 | Pickup stops in order. |
-| `deliveries` | array of stops | yes, ≥ 1 | Delivery stops in order. |
+| `pickups` | array of stops | yes, 1–2 | Pickup stops in order. More than 2 → `400 TOO_MANY_STOPS`. |
+| `deliveries` | array of stops | yes, 1–3 | Delivery stops in order. More than 3 → `400 TOO_MANY_STOPS`. |
 | `shipperName` | string | no | |
 | `carrierName` | string | no | |
 | `equipmentType` | string | no | e.g. `VAN`, `REEFER`, `FLATBED`. |
@@ -32,6 +32,8 @@ Creates a freight load under the account tied to your key and returns a public t
 | `truckNumber` | string | no | Bind to a known truck as a fallback driver resolution. |
 | `idempotencyKey` | string | no | Same value on retries → the debit and the load happen at most once. Sent as the `Idempotency-Key` header, not in the body. |
 
+Stop order in the arrays is the stop sequence, and stops cannot be added later — a load is not editable after creation.
+
 Each stop:
 
 | Field | Type | Required | Meaning |
@@ -41,7 +43,8 @@ Each stop:
 | `state` | string | yes | Two-letter US state code, e.g. `TX`. |
 | `zip` | string | yes | |
 | `facilityName` | string | no | Stop name shown to the driver; defaults to the street address. |
-| `date` | string | no | Planned window start, ISO 8601. |
+| `date` | string | no | Window **start**, ISO 8601. |
+| `dateTo` | string | no | Window **end**, ISO 8601. `onTime` and `delayMinutes` are measured against the `dateTo` of the last delivery stop — without it both stay `null`. Must not be earlier than `date`; an unparsable value is a `400 INVALID_STOP_WINDOW`, never silently dropped. |
 | `lat`, `lng` | number | no | Pre-geocoded coordinates; only used when **both** are present. |
 
 ## Example

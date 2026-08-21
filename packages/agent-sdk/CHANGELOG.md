@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-08-21
+
+Load cancellation replaces delivery confirmation; stop windows gain an end.
+
+- **Added** `cancelLoad(loadNumber)` — free, idempotent, stops tracking without deleting anything and without refunding what was already spent. Throws the new `LoadAlreadyDeliveredError` (409) on a delivered load.
+- **Added** `dateTo` on `StopInput` — the window end. `onTime` and `delayMinutes` are measured against the `dateTo` of the last delivery stop; without it both stay null.
+- **Added** `TooManyStopsError` (400) — a load takes at most 2 pickups and 3 deliveries; the error carries `limits` and `received`.
+- **Added** `AT_DELIVERY` to `LoadStatus`, which the API has always been able to return.
+- **Removed** `confirmDelivery()`, `ConfirmDeliveryResult` and `DeliveryNotReadyError`. Delivery confirmation is part of the carrier flow (BOL over Telegram), not a vendor operation; the route now answers 501.
+- **Changed** `updateStatus()` now answers 501 `OPERATION_NOT_AVAILABLE` instead of 410 `STATUS_DOOR_CLOSED`. The method is kept only to give callers a typed error.
+- **Changed** error mapping unwraps gateway-wrapped bodies (`upstreamCode` / `upstream`), so load-creation errors map to the same typed errors as everything else.
+- **Changed** `Pricing.prices` documents `cancel` instead of `delivery_confirm`; the object stays open, and the server still returns other keys.
+
 ## 0.3.1 — 2026-08-20
 
 Repository move. No changes to the SDK's runtime code or wire contract.

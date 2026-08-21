@@ -1,7 +1,7 @@
 import { mapError, PingPointAgentError, ApiError } from "./errors.js";
 import type {
   Balance,
-  ConfirmDeliveryResult,
+  CancelLoadResult,
   CreateLoadInput,
   CreateLoadResult,
   LoadPosition,
@@ -113,14 +113,14 @@ export class PingPointAgent {
   }
 
   /**
-   * Deliberately closed: every call answers HTTP 410 `STATUS_DOOR_CLOSED`
-   * (thrown as `ApiError` with `.status === 410`). PingPoint owns the load
+   * Not part of the API: every call answers HTTP 501 `OPERATION_NOT_AVAILABLE`
+   * (thrown as `ApiError` with `.status === 501`). PingPoint owns the load
    * lifecycle — statuses advance automatically from driver GPS and geofence
-   * events (PLANNED → AT_PICKUP → IN_TRANSIT → DELIVERED), so a status can
-   * never be hand-set or spoofed: every status you read from `getPosition`
-   * is backed by the truck's recorded position. Do not call this to move a
-   * load along. When the BOL is in hand use `confirmDelivery`; anything else
-   * is done by the broker in the PingPoint cabinet.
+   * events (PLANNED → AT_PICKUP → IN_TRANSIT → AT_DELIVERY → DELIVERED), so a
+   * status can never be hand-set or spoofed: every status you read from
+   * `getPosition` is backed by the truck's recorded position. Kept only so a
+   * caller that tries it gets a typed error instead of a mystery. To stop a
+   * load you no longer need, use `cancelLoad`.
    */
   async updateStatus(loadNumber: string, status: LoadStatus): Promise<UpdateStatusResult> {
     return this.request<UpdateStatusResult>("PATCH", `/v1/agent/loads/${encodeURIComponent(loadNumber)}/status`, {
@@ -129,34 +129,31 @@ export class PingPointAgent {
   }
 
   /**
-   * Confirm delivery (BOL received) for a load at its delivery stop: flips it
-   * to DELIVERED and records the BOL timestamp. Free. Idempotent — confirming
-   * an already-DELIVERED load just records the timestamp (`idempotent: true`
-   * in the result). `bolReceivedAt` is ISO 8601 or a `Date`; defaults to now.
+   * Cancel a load you no longer need: the status becomes CANCELLED and
+   * tracking stops — further driver pings are refused and the load drops out
+   * of the driver app. Free. Nothing is deleted: the load, its stops and the
+   * GPS track recorded so far stay readable. Money already spent on creating
+   * the load and on position reads is NOT refunded.
    *
-   * Throws: `DeliveryNotReadyError` (422 — the driver has not arrived yet;
-   * do NOT retry, the load completes automatically when the truck departs
-   * the delivery zone),
-   * `NotFoundError` (404), `ForbiddenError` (403).
+   * Idempotent — cancelling an already-cancelled load changes nothing and
+   * answers `{ ok: true, idempotent: true }`.
+   *
+   * Throws: `LoadAlreadyDeliveredError` (409 — a delivered load is final, do
+   * NOT retry), `NotFoundError` (404), `ForbiddenError` (403).
    */
-  async confirmDelivery(
-    loadNumber: string,
-    options?: { bolReceivedAt?: string | Date },
-  ): Promise<ConfirmDeliveryResult> {
-    const bolReceivedAt =
-      options?.bolReceivedAt instanceof Date ? options.bolReceivedAt.toISOString() : options?.bolReceivedAt;
-    return this.request<ConfirmDeliveryResult>(
+  async cancelLoad(loadNumber: string): Promise<CancelLoadResult> {
+    return this.request<CancelLoadResult>(
       "POST",
-      `/v1/agent/loads/${encodeURIComponent(loadNumber)}/delivery-confirm`,
-      { body: bolReceivedAt ? { bol_received_at: bolReceivedAt } : {} },
+      `/v1/agent/loads/${encodeURIComponent(loadNumber)}/cancel`,
+      { body: {} },
     );
   }
 
   /**
    * Current USD price list for agent operations (`load_create`,
-   * `position_read`, `trip_stats`, `status_update`, `delivery_confirm`, …). Free. Check it
-   * when the user asks what an action costs, or before cost-sensitive bulk
-   * work — never hardcode prices.
+   * `position_read`, `trip_stats`, `cancel`, …). Free. Check it when the user
+   * asks what an action costs, or before cost-sensitive bulk work — never
+   * hardcode prices. The object is open: treat unknown keys as informational.
    */
   async getPricing(): Promise<Pricing> {
     return this.request<Pricing>("GET", "/v1/agent/pricing");

@@ -26,13 +26,12 @@ Response (HTTP 200):
     "load_create": 0.65,
     "position_read": 0.02,
     "trip_stats": 0.02,
-    "status_update": 0,
-    "delivery_confirm": 0
+    "cancel": 0
   }
 }
 ```
 
-Known keys: `load_create`, `position_read`, `trip_stats`, `status_update`, `delivery_confirm`. New operations may add keys — treat the object as open.
+Known keys: `load_create`, `position_read`, `trip_stats`, `cancel`. The server also returns keys for operations that are not part of the agent API (internal pipelines, routes that answer 501) — treat the object as open and read only the keys you need.
 
 ## Errors
 

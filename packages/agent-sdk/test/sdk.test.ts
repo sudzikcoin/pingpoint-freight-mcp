@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   ApiError,
   BillingUnavailableError,
-  DeliveryNotReadyError,
+  LoadAlreadyDeliveredError,
+  TooManyStopsError,
   ForbiddenError,
   InsufficientFundsError,
   InvalidDriverPhoneError,
@@ -98,15 +99,27 @@ describe("request shapes", () => {
     expect(res.status).toBe("IN_TRANSIT");
   });
 
-  it("confirmDelivery: POST …/delivery-confirm, Date serialized to ISO, empty body without a date", async () => {
-    const { agent, captured } = mockAgent(200, { ok: true, oldStatus: "AT_DELIVERY", newStatus: "DELIVERED" });
-    const when = new Date("2026-08-04T12:00:00Z");
-    await agent.confirmDelivery("LD-1", { bolReceivedAt: when });
-    expect(captured[0].url).toBe("https://api.suverse.io/v1/agent/loads/LD-1/delivery-confirm");
-    expect(captured[0].body).toEqual({ bol_received_at: "2026-08-04T12:00:00.000Z" });
+  it("cancelLoad: POST …/cancel with an empty body, returns the cancellation record", async () => {
+    const { agent, captured } = mockAgent(200, {
+      ok: true,
+      loadNumber: "LD-1",
+      previousStatus: "IN_TRANSIT",
+      status: "CANCELLED",
+      cancelledAt: "2026-08-21T04:49:21.654Z",
+      trackingEndedAt: "2026-08-21T04:49:21.654Z",
+    });
+    const res = await agent.cancelLoad("LD-1");
+    expect(captured[0].url).toBe("https://api.suverse.io/v1/agent/loads/LD-1/cancel");
+    expect(captured[0].method).toBe("POST");
+    expect(captured[0].body).toEqual({});
+    expect(res.status).toBe("CANCELLED");
+    expect(res.previousStatus).toBe("IN_TRANSIT");
+  });
 
-    await agent.confirmDelivery("LD-1");
-    expect(captured[1].body).toEqual({});
+  it("cancelLoad: a repeat call is idempotent", async () => {
+    const { agent } = mockAgent(200, { ok: true, idempotent: true, loadNumber: "LD-1", status: "CANCELLED" });
+    const res = await agent.cancelLoad("LD-1");
+    expect(res.idempotent).toBe(true);
   });
 
   it("getTripStats: GET …/trip-stats with encoded load number", async () => {
@@ -201,15 +214,46 @@ describe("error mapping (server bodies verbatim from the live contract)", () => 
     expect(err.brokerEmail).toBe("x@y.z");
   });
 
-  it("422 not-at-delivery → DeliveryNotReadyError with current status", async () => {
-    const { agent } = mockAgent(422, {
-      error: "load not at delivery yet",
-      status: "IN_TRANSIT",
-      reason: "bol_received_before_geofence_arrive",
+  it("409 LOAD_ALREADY_DELIVERED → LoadAlreadyDeliveredError with current status", async () => {
+    const { agent } = mockAgent(409, {
+      error: "Delivered loads cannot be cancelled",
+      code: "LOAD_ALREADY_DELIVERED",
+      loadNumber: "LD-1",
+      status: "DELIVERED",
     });
-    const err = await agent.confirmDelivery("LD-1").catch((e) => e);
-    expect(err).toBeInstanceOf(DeliveryNotReadyError);
-    expect(err.loadStatus).toBe("IN_TRANSIT");
+    const err = await agent.cancelLoad("LD-1").catch((e: any) => e);
+    expect(err).toBeInstanceOf(LoadAlreadyDeliveredError);
+    expect(err.loadStatus).toBe("DELIVERED");
+  });
+
+  it("400 TOO_MANY_STOPS → TooManyStopsError carrying limits and received", async () => {
+    const { agent } = mockAgent(400, {
+      error: "Too many pickups: 3. A load may have at most 2 pickups.",
+      code: "TOO_MANY_STOPS",
+      limits: { pickups: 2, deliveries: 3 },
+      received: { pickups: 3, deliveries: 1 },
+    });
+    const err = await agent.createLoad(minimalLoad).catch((e: any) => e);
+    expect(err).toBeInstanceOf(TooManyStopsError);
+    expect(err.limits).toEqual({ pickups: 2, deliveries: 3 });
+    expect(err.received).toEqual({ pickups: 3, deliveries: 1 });
+  });
+
+  it("gateway-wrapped create errors are unwrapped: upstreamCode wins over UPSTREAM_ERROR", async () => {
+    const { agent } = mockAgent(400, {
+      code: "UPSTREAM_ERROR",
+      error: "PingPoint could not create the load.",
+      upstreamCode: "TOO_MANY_STOPS",
+      upstream: {
+        error: "Too many deliveries: 4. A load may have at most 3 deliveries.",
+        code: "TOO_MANY_STOPS",
+        limits: { pickups: 2, deliveries: 3 },
+        received: { pickups: 1, deliveries: 4 },
+      },
+    });
+    const err = await agent.createLoad(minimalLoad).catch((e: any) => e);
+    expect(err).toBeInstanceOf(TooManyStopsError);
+    expect(err.received).toEqual({ pickups: 1, deliveries: 4 });
   });
 
   it("503 BILLING_UNAVAILABLE → BillingUnavailableError", async () => {

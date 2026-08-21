@@ -8,7 +8,8 @@ export {
   ForbiddenError,
   NotFoundError,
   UnknownBrokerError,
-  DeliveryNotReadyError,
+  LoadAlreadyDeliveredError,
+  TooManyStopsError,
   BillingUnavailableError,
   ApiError,
 } from "./errors.js";
@@ -24,7 +25,7 @@ export type {
   TripStats,
   TripStatsResult,
   UpdateStatusResult,
-  ConfirmDeliveryResult,
+  CancelLoadResult,
   Pricing,
   Balance,
 } from "./types.js";

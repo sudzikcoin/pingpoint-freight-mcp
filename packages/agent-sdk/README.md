@@ -1,6 +1,8 @@
 # @suverselabs/pingpoint-sdk
 
-TypeScript SDK for **live truck GPS tracking** over the PingPoint Agent API: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and confirm delivery from your own software or AI agent.
+TypeScript SDK for **live truck GPS tracking** over the PingPoint Agent API: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and cancel a load you no longer need — from your own software or AI agent.
+
+No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes.
 
 ```bash
 npm install @suverselabs/pingpoint-sdk
@@ -33,12 +35,14 @@ Required on create: `driverPhone` (E.164) and the `pickups` / `deliveries` array
 | `createLoad(input, {idempotencyKey?})` | Creates the load; driver gets the app link by SMS | `loadNumber`, public `trackingLink`, driver web/app links, dedup flag | $0.65 |
 | `getPosition(loadNumber)` | Live state of the load | status, GPS track (last 500 points), stops with arrive/depart timestamps, distance, on-time flag, dwell times, ETA block | $0.02 |
 | `getTripStats(loadNumber)` | Post-trip summary over the whole GPS trip (best on a DELIVERED load) | `stats` with distance, duration, avg/max speed, hard accel/brake counts, city/highway/parked/night shares, GPS coverage, first/last ping | $0.02 |
-| `updateStatus(loadNumber, status)` | Explicit status override — **intentionally closed**, see below | throws `ApiError` (HTTP 410, `body.code: "STATUS_DOOR_CLOSED"`) | free |
-| `confirmDelivery(loadNumber, {bolReceivedAt?})` | BOL received → load at its delivery stop flips to DELIVERED | `{ ok, oldStatus, newStatus: "DELIVERED" }` | free |
+| `cancelLoad(loadNumber)` | Cancels the load: status CANCELLED, tracking stops, nothing deleted, no refund | `{ ok, loadNumber, previousStatus, status, cancelledAt, trackingEndedAt }`; a repeat call adds `idempotent: true` | free |
+| `updateStatus(loadNumber, status)` | Not part of the API — statuses are GPS-verified, see below | throws `ApiError` (HTTP 501, `body.code: "OPERATION_NOT_AVAILABLE"`) | — |
 | `getPricing()` | Current USD price list | `{ currency, prices }` | free |
 | `getBalance()` | Prepaid balance | `{ currency, balanceUsd }` | free |
 
-**Why `updateStatus` answers 410.** PingPoint drives load statuses itself, from driver GPS and geofence events — external status writes are closed on purpose, and the endpoint answers `410 STATUS_DOOR_CLOSED`. Treat that as a data-integrity guarantee: a status you read was never hand-set by anyone; it is backed by actually recorded position.
+**Why `updateStatus` answers 501.** PingPoint drives load statuses itself, from driver GPS and geofence events, so external status writes don't exist. Treat that as a data-integrity guarantee: a status you read was never hand-set by anyone; it is backed by actually recorded position. The method is kept only so a caller that tries it gets a typed error instead of a mystery. Delivery confirmation is likewise not a vendor operation — it belongs to the carrier flow, where the carrier files the BOL over Telegram.
+
+**Stops.** A load carries 1–2 pickups and 1–3 deliveries; array order is the stop sequence. Each stop takes an optional window: `date` (start) and `dateTo` (end). The end matters — `onTime` and `delayMinutes` are measured against the `dateTo` of the **last** delivery, so without it both stay `null`. Stops are fixed at creation: there is no add-stop call, and a load cannot be edited afterwards.
 
 ## Example — read a position
 
@@ -90,13 +94,13 @@ const pos = await pp.getPosition("LD-2026-042317");
 Once the load is DELIVERED (works mid-trip too — returns the trip so far):
 
 ```ts
-const trip = await pp.getTripStats("LD-2026-051784"); // $0.02
+const trip = await pp.getTripStats("LD-2026-648319"); // $0.02
 ```
 
 ```json
 {
-  "loadNumber": "LD-2026-051784",
-  "loadId": "3b9f6a2e-1c47-4d8a-9e02-7f5b1c8d4a63",
+  "loadNumber": "LD-2026-648319",
+  "loadId": "927741bc-dfd0-41ba-9e99-5c5031c756f9",
   "stats": {
     "dataPoints": 4785,
     "durationSeconds": 69329,
@@ -118,6 +122,25 @@ const trip = await pp.getTripStats("LD-2026-051784"); // $0.02
 
 Distances are miles, speeds are mph, percentages are 0–100, timestamps are UTC. `getPosition` answers "where is the truck now"; `getTripStats` answers "how did the trip go".
 
+## Example — cancel a load
+
+```ts
+const res = await pp.cancelLoad("LD-2026-815401");
+```
+
+```json
+{
+  "ok": true,
+  "loadNumber": "LD-2026-815401",
+  "previousStatus": "IN_TRANSIT",
+  "status": "CANCELLED",
+  "cancelledAt": "2026-08-21T04:49:21.654Z",
+  "trackingEndedAt": "2026-08-21T04:49:21.654Z"
+}
+```
+
+Tracking stops immediately: further driver pings are refused and the load leaves the driver app. Nothing is deleted — the stops and the GPS track recorded so far stay readable through `getPosition` and `getTripStats`. Money already spent on creating the load and on position reads is not refunded. Calling it again on the same load is safe: `{ ok: true, idempotent: true, loadNumber, status: "CANCELLED" }`. A DELIVERED load cannot be cancelled — that throws `LoadAlreadyDeliveredError` (409).
+
 ## Getting a key
 
 1. Sign up at [pingpoint.suverse.io](https://pingpoint.suverse.io) (e-mail or Google/GitHub).
@@ -133,13 +156,16 @@ Free operations work at zero balance. Paid ones debit your prepaid balance (cabi
 | Create a load | $0.65 |
 | Read load position | $0.02 per request |
 | Trip summary stats | $0.02 per request |
-| Status update / delivery confirm / pricing / balance | free |
+| Cancel a load | free |
+| Pricing / balance | free |
 
 ## Errors
 
 Every failure is a typed error (all extend `PingPointAgentError` with `.status` and the raw `.body`):
 
-`InsufficientFundsError` (402 — top up in the cabinet; carries `balanceUsd`/`priceUsd`), `MissingFieldsError` (400, `.fields` lists what's missing), `InvalidDriverPhoneError`, `UnknownBrokerError` (422), `ForbiddenError` (403 — not your load), `NotFoundError` (404), `DeliveryNotReadyError` (422 — the driver hasn't arrived; **don't retry**, the load completes automatically when the truck departs the delivery zone), `BillingUnavailableError` (503 — nothing charged, retry later), `ApiError` (everything else, including the intentional 410 `STATUS_DOOR_CLOSED` from `updateStatus`; `status: 0` = network failure).
+`InsufficientFundsError` (402 — top up in the cabinet; carries `balanceUsd`/`priceUsd`), `MissingFieldsError` (400, `.fields` lists what's missing), `TooManyStopsError` (400 — over 2 pickups or 3 deliveries; carries `.limits` and `.received`), `InvalidDriverPhoneError`, `UnknownBrokerError` (422), `ForbiddenError` (403 — not your load), `NotFoundError` (404), `LoadAlreadyDeliveredError` (409 — cancel on a delivered load; **don't retry**, delivered is final), `BillingUnavailableError` (503 — nothing charged, retry later), `ApiError` (everything else, including the 501 `OPERATION_NOT_AVAILABLE` from `updateStatus`; `status: 0` = network failure).
+
+Load creation answers through a gateway that wraps the body — the machine code lands in `upstreamCode` and the original body in `upstream`. The SDK unwraps both shapes, so you get the same typed error either way.
 
 ## Retries
 

@@ -1,6 +1,6 @@
-// Contract mock of the PingPoint Agent API (/v1/agent/*) — response shapes
-// mirror the live API. Used by the MCP tests and by clean-install checks.
-// No logic beyond the contract.
+// Контракт-мок агентского API (/v1/agent/*) — формы ответов сняты с боевых
+// хендлеров PingPoint (OPS-INTERNAL-KEYS.md). Используется тестами MCP и
+// чистой проверкой установки. Никакой логики сверх контракта.
 import http from "node:http";
 
 export function startMockApi({ apiKey = "sup_agent_testkey" } = {}) {
@@ -80,11 +80,26 @@ export function startMockApi({ apiKey = "sup_agent_testkey" } = {}) {
       if (req.method === "PATCH" && req.url === "/v1/agent/loads/LD-2026-000001/status") {
         return send(200, { ok: true, loadNumber: "LD-2026-000001", status: body?.status });
       }
-      if (req.method === "POST" && req.url === "/v1/agent/loads/LD-2026-000001/delivery-confirm") {
-        return send(422, { error: "load not at delivery yet", status: "IN_TRANSIT", reason: "bol_received_before_geofence_arrive" });
+      if (req.method === "POST" && req.url === "/v1/agent/loads/LD-2026-000001/cancel") {
+        return send(200, {
+          ok: true,
+          loadNumber: "LD-2026-000001",
+          previousStatus: "IN_TRANSIT",
+          status: "CANCELLED",
+          cancelledAt: "2026-08-21T04:49:21.654Z",
+          trackingEndedAt: "2026-08-21T04:49:21.654Z",
+        });
+      }
+      if (req.method === "POST" && req.url === "/v1/agent/loads/LD-2026-000002/cancel") {
+        return send(409, {
+          error: "Delivered loads cannot be cancelled",
+          code: "LOAD_ALREADY_DELIVERED",
+          loadNumber: "LD-2026-000002",
+          status: "DELIVERED",
+        });
       }
       if (req.method === "GET" && req.url === "/v1/agent/pricing") {
-        return send(200, { currency: "USD", prices: { load_create: 0.65, position_read: 0.02, trip_stats: 0.02, status_update: 0, delivery_confirm: 0 } });
+        return send(200, { currency: "USD", prices: { load_create: 0.65, position_read: 0.02, trip_stats: 0.02, cancel: 0 } });
       }
       if (req.method === "GET" && req.url === "/v1/agent/balance") {
         return send(200, { currency: "USD", balanceUsd: 41.27 });

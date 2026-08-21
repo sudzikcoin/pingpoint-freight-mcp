@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 — 2026-08-21
+
+`cancel_load` replaces `confirm_delivery`; stop windows gain an end.
+
+- **Added** tool `cancel_load` — free, idempotent, stops tracking without deleting anything and without refunding what was already spent. A delivered load answers LoadAlreadyDelivered with do-not-retry guidance.
+- **Added** `dateTo` to the stop schema — the window end. `onTime` is measured against the `dateTo` of the last delivery stop.
+- **Added** stop caps in the input schema: `pickups` 1–2, `deliveries` 1–3. Exceeding them fails before the request leaves the machine; the server enforces the same limits.
+- **Removed** tool `confirm_delivery`. Delivery confirmation is part of the carrier flow (BOL over Telegram), not a vendor operation; the route now answers 501.
+- **Changed** `update_load_status` now reports 501 `OPERATION_NOT_AVAILABLE` instead of 410 `STATUS_DOOR_CLOSED`, and its status enum gained `AT_DELIVERY`.
+- **Changed** requires `@suverselabs/pingpoint-sdk` ^0.4.0.
+
 ## 0.3.1 — 2026-08-20
 
 Repository move. No changes to tool names, input schemas or the wire protocol.

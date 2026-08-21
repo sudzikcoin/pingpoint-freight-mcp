@@ -39,9 +39,11 @@ The phone stays the gateway for both channels — the dongle talks to the app, n
 
 ### 4. Statuses advance from geofences — never from a keyboard
 
-Every pickup and delivery stop gets a geofence. Entering the pickup zone moves the load to `AT_PICKUP`, leaving it moves to `IN_TRANSIT`, entering the delivery zone to `AT_DELIVERY` — and `DELIVERED` is set when the truck **departs** the final delivery zone, not on arrival. The one shortcut is the explicit (free) `delivery-confirm` call (BOL in hand), which completes the load once the truck is at its delivery stop. Stop `arrivedAt` / `departedAt` timestamps come from the same geofence events.
+Every pickup and delivery stop gets a geofence. Entering the pickup zone moves the load to `AT_PICKUP`, leaving it moves to `IN_TRANSIT`, entering the delivery zone to `AT_DELIVERY` — and `DELIVERED` is set when the truck **departs** the final delivery zone, not on arrival. Stop `arrivedAt` / `departedAt` timestamps come from the same geofence events.
 
-External status writes are **closed on purpose**: `PATCH …/status` always answers `410 STATUS_DOOR_CLOSED`. This is a data-integrity guarantee, not a missing feature — a status you read was never hand-set by anyone; there is recorded position behind it.
+On a multi-stop load only the ends move the status: departing the **first** stop sets `IN_TRANSIT`, arriving at the **last** sets `AT_DELIVERY` and departing it sets `DELIVERED` — whatever the type of that stop. Middle stops record their own timestamps and leave the load's status alone.
+
+External status writes **don't exist**: `PATCH …/status` answers `501 OPERATION_NOT_AVAILABLE`. This is a data-integrity guarantee, not a missing feature — a status you read was never hand-set by anyone; there is recorded position behind it. Delivery confirmation is likewise not a vendor operation: it belongs to the carrier flow, where the carrier files the BOL over Telegram. A load you no longer need is stopped with `cancel_load`.
 
 ### 5. Reading it back
 
@@ -72,7 +74,27 @@ External status writes are **closed on purpose**: `PATCH …/status` always answ
 
 ## Quick start
 
-### Get a key
+### Try it without signing up
+
+A sandbox key is published in the docs and works on the same endpoints — no account, no balance, no live driver:
+
+```
+sup_agent_8Q3d7hfKjT2JOCQTmSBVVvXCjYK9Qcrk
+```
+
+Create a load with it and add a `scenario` field. A simulated truck then walks the real route through the same geofence engine a live truck uses, so statuses advance on their own (`PLANNED → AT_PICKUP → IN_TRANSIT → AT_DELIVERY → DELIVERED`):
+
+| `scenario` | What happens | Trip length |
+|---|---|---|
+| `normal` | Arrives inside the delivery window | ≈ 20 min |
+| `late` | Arrives after the window — `onTime: false` | ≈ 26 min |
+| `signal_loss` | Pings stop mid-trip for about 4½ minutes, then resume | ≈ 20 min |
+
+What it is not: there is no real driver, no real phone and no ELD dongle — SMS is never sent, though the `driverLink` in the response is returned and opens. The key is shared, so every sandbox load is visible to everyone holding it: don't put real addresses or phone numbers in one, and either leave `customerRef` out or make it unique (it is the dedup key — a collision returns someone else's load). Sandbox loads live at least an hour and are then removed by the hourly cleanup. The cap is 30 loads per hour **shared by all users of the key**; over it the create call answers `429 SANDBOX_RATE_LIMITED`.
+
+Everything else is the production system: real geofences, real ETA math, real trip stats, real cancellation.
+
+### Get your own key
 
 1. Sign up at [pingpoint.suverse.io](https://pingpoint.suverse.io) (e-mail or Google/GitHub).
 2. In the cabinet open **Integrations → Agent API** and press **Issue key**.
@@ -138,11 +160,11 @@ Detailed per-tool reference with full request/response examples: [docs/tools/](d
 
 | Tool | What it does | Parameters | Returns | Price |
 |---|---|---|---|---|
-| `create_load` | Creates a freight load; PingPoint texts the driver link to `driverPhone` | `driverPhone`, `pickups[]`, `deliveries[]` (required); `shipperName`, `carrierName`, `equipmentType`, `customerRef`, `rate`, `miles`, `weight`, `truckNumber`, `idempotencyKey` (optional) | `loadNumber`, public `trackingLink`, driver web/app links, `driverResolution`, dedup flag | $0.65 |
+| `create_load` | Creates a freight load; PingPoint texts the driver link to `driverPhone` | `driverPhone`, `pickups[]` (1–2), `deliveries[]` (1–3) required — each stop takes `date`/`dateTo` for its window; `shipperName`, `carrierName`, `equipmentType`, `customerRef`, `rate`, `miles`, `weight`, `truckNumber`, `idempotencyKey` (optional) | `loadNumber`, public `trackingLink`, driver web/app links, `driverResolution`, dedup flag | $0.65 |
 | `get_load_position` | Live state of a load | `loadNumber` | status, GPS track (last 500 points), stops with arrive/depart timestamps, distance, on-time flag, dwell times, ETA block | $0.02 |
 | `get_trip_stats` | Aggregated summary of the whole GPS trip (meant for a DELIVERED load; mid-trip returns the trip so far) | `loadNumber` | `stats`: distance, duration, avg/max speed, hard accel/brake counts, city/highway/parked/night shares, GPS coverage, first/last ping | $0.02 |
-| `update_load_status` | **Intentionally closed** — statuses are GPS-verified | `loadNumber`, `status` | always HTTP 410 `STATUS_DOOR_CLOSED` | free |
-| `confirm_delivery` | BOL received → load at its delivery stop flips to DELIVERED (idempotent) | `loadNumber`, `bolReceivedAt` (optional, ISO 8601) | `{ ok, oldStatus, newStatus: "DELIVERED" }` | free |
+| `cancel_load` | Cancels a load: status CANCELLED, tracking stops, nothing deleted, no refund (idempotent) | `loadNumber` | `{ ok, loadNumber, previousStatus, status, cancelledAt, trackingEndedAt }` | free |
+| `update_load_status` | **Not part of the API** — statuses are GPS-verified | `loadNumber`, `status` | always HTTP 501 `OPERATION_NOT_AVAILABLE` | — |
 | `get_pricing` | Current USD price list | — | `{ currency, prices }` | free |
 | `get_balance` | Prepaid balance | — | `{ currency, balanceUsd }` | free |
 
@@ -172,10 +194,10 @@ const load = await pp.createLoad(
 
 const pos = await pp.getPosition(load.loadNumber);   // $0.02
 const trip = await pp.getTripStats(load.loadNumber); // $0.02, best after DELIVERED
-await pp.confirmDelivery(load.loadNumber, { bolReceivedAt: new Date() }); // free
+await pp.cancelLoad(load.loadNumber);                 // free, idempotent, no refund
 ```
 
-Methods: `createLoad(input, { idempotencyKey? })`, `getPosition(loadNumber)`, `getTripStats(loadNumber)`, `updateStatus(loadNumber, status)` (documented to throw the intentional 410), `confirmDelivery(loadNumber, { bolReceivedAt? })`, `getPricing()`, `getBalance()`. Full reference: [docs/sdk.md](docs/sdk.md).
+Methods: `createLoad(input, { idempotencyKey? })`, `getPosition(loadNumber)`, `getTripStats(loadNumber)`, `cancelLoad(loadNumber)`, `updateStatus(loadNumber, status)` (kept only to throw a typed 501), `getPricing()`, `getBalance()`. Full reference: [docs/sdk.md](docs/sdk.md).
 
 Every non-2xx answer throws a typed subclass of `PingPointAgentError` carrying `.status` and the raw `.body`:
 
@@ -235,14 +257,17 @@ Node ≥ 18 (uses global `fetch`), ESM + CJS, zero runtime dependencies.
 
 | Code | Meaning |
 |---|---|
+| `400 TOO_MANY_STOPS` | More than 2 pickups or 3 deliveries; the body carries `limits` and `received`. Nothing created, nothing charged. |
+| `400 INVALID_STOP_WINDOW` | A stop's `dateTo` doesn't parse or ends before its `date`; the body names the field. |
 | `400 MISSING_FIELDS` | Required fields absent — the body lists them in `fields[]` (dotted paths, e.g. `pickups.0.zip`). Also `400 INVALID_DRIVER_PHONE` when the phone is not E.164. |
 | `401` | Missing or invalid key. |
 | `402 INSUFFICIENT_FUNDS` | Prepaid balance can't cover the operation. **Nothing was charged and nothing was created.** Body carries `balanceUsd`, `priceUsd`, `billingUrl`. |
 | `403` | The load belongs to another account. |
 | `404` | No such load. |
-| `410 STATUS_DOOR_CLOSED` | Answer to any external status write. Not an outage — by design. Don't retry. |
+| `409 LOAD_ALREADY_DELIVERED` | Cancel on a delivered load. Delivered is final — don't retry. |
 | `422 UNKNOWN_BROKER` | The key's account is not registered on PingPoint. |
-| `422` + `reason: bol_received_before_geofence_arrive` | Delivery confirm before the truck reached the delivery stop. Don't retry — once the truck is at the stop the confirm succeeds, and without it the load completes automatically on departure from the delivery zone. |
+| `429 SANDBOX_RATE_LIMITED` | Sandbox key only: over 30 loads in the last hour. The cap is shared by everyone using the published key. |
+| `501 OPERATION_NOT_AVAILABLE` | The route isn't part of the API (status writes, delivery confirmation). The body lists what is. Nothing charged; don't retry. |
 | `503 BILLING_UNAVAILABLE` | Billing backend temporarily unreachable — nothing was charged, retry later. |
 
 ## Billing
@@ -254,7 +279,8 @@ Prepaid balance, per-call pricing, no subscription. Details: [docs/billing.md](d
 | Create a load | $0.65 |
 | Read load position | $0.02 per request |
 | Trip summary stats | $0.02 per request |
-| Delivery confirm, status endpoint, pricing, balance | free |
+| Cancel a load | free |
+| Pricing, balance | free |
 
 - Top up in the cabinet under **Billing**. Free operations work at zero balance.
 - A `402` means the call was rejected **before** anything happened: nothing created, nothing charged.

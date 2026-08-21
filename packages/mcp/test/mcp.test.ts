@@ -36,7 +36,7 @@ describe("pingpoint-mcp over stdio against the contract mock", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
-      "confirm_delivery",
+      "cancel_load",
       "create_load",
       "get_balance",
       "get_load_position",
@@ -105,14 +105,24 @@ describe("pingpoint-mcp over stdio against the contract mock", () => {
     expect(text(result)).toContain("DELIVERED");
   });
 
-  it("confirm_delivery on a not-arrived load returns the do-not-retry guidance", async () => {
+  it("cancel_load: cancels a live load and reports what it was before", async () => {
     const result = await client.callTool({
-      name: "confirm_delivery",
+      name: "cancel_load",
       arguments: { loadNumber: "LD-2026-000001" },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(text(result)).toContain("CANCELLED");
+    expect(text(result)).toContain("IN_TRANSIT");
+  });
+
+  it("cancel_load on a delivered load returns the do-not-retry guidance", async () => {
+    const result = await client.callTool({
+      name: "cancel_load",
+      arguments: { loadNumber: "LD-2026-000002" },
     });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain("Do NOT retry");
-    expect(text(result)).toContain("IN_TRANSIT");
+    expect(text(result)).toContain("DELIVERED");
   });
 
   it("get_pricing and get_balance work without arguments", async () => {

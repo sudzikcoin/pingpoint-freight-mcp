@@ -9,8 +9,7 @@ PingPoint's Agent API is **prepaid, per-call, no subscription**. You top up a US
 | Create a load | `POST /v1/agent/loads` | $0.65 |
 | Read load position | `GET /v1/agent/loads/{loadNumber}` | $0.02 per request |
 | Trip summary stats | `GET /v1/agent/loads/{loadNumber}/trip-stats` | $0.02 per request |
-| Update load status | `PATCH …/status` | free (endpoint intentionally closed — 410) |
-| Confirm delivery | `POST …/delivery-confirm` | free |
+| Cancel a load | `POST …/cancel` | free |
 | Price list | `GET /v1/agent/pricing` | free |
 | Balance | `GET /v1/agent/balance` | free |
 
@@ -18,7 +17,7 @@ The prices above are current at the time of writing. The live list served by `GE
 
 ## The rules
 
-**Free operations work at zero balance.** You can always read pricing, read your balance, confirm a delivery and (pointlessly but harmlessly) hit the closed status endpoint with an empty account.
+**Free operations work at zero balance.** You can always read pricing, read your balance and cancel a load with an empty account.
 
 **A `402` means nothing happened.** When the balance can't cover an operation the call is rejected *before* any side effect: no load created, no money moved. The body tells you exactly where you stand:
 

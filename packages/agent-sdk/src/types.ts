@@ -12,8 +12,15 @@ export interface StopInput {
   zip: string;
   /** Shown as the stop name in the cabinet and driver app; defaults to the street address. */
   facilityName?: string;
-  /** Planned window start, ISO 8601. */
+  /** Delivery/pickup window START, ISO 8601. */
   date?: string;
+  /**
+   * Window END, ISO 8601. `onTime` and `delayMinutes` on the position read are
+   * measured against the `dateTo` of the LAST delivery stop — without it both
+   * stay null. Must not be earlier than `date`; an unparsable value is a 400
+   * (INVALID_STOP_WINDOW), never silently dropped.
+   */
+  dateTo?: string;
   /** Pre-geocoded coordinates. Only used when BOTH lat and lng are present. */
   lat?: number;
   lng?: number;
@@ -22,9 +29,9 @@ export interface StopInput {
 export interface CreateLoadInput {
   /** Driver's phone (E.164, e.g. +14155551234). The driver app link is sent to this number. Required. */
   driverPhone: string;
-  /** At least one pickup. Order in the array = stop sequence. */
+  /** 1 to 2 pickups. Order in the array = stop sequence. More than 2 is a 400 (TOO_MANY_STOPS). */
   pickups: StopInput[];
-  /** At least one delivery. */
+  /** 1 to 3 deliveries. More than 3 is a 400 (TOO_MANY_STOPS). */
   deliveries: StopInput[];
   shipperName?: string;
   carrierName?: string;
@@ -60,7 +67,13 @@ export interface CreateLoadResult {
   deduplicated?: boolean;
 }
 
-export type LoadStatus = "PLANNED" | "AT_PICKUP" | "IN_TRANSIT" | "DELIVERED" | "CANCELLED";
+export type LoadStatus =
+  | "PLANNED"
+  | "AT_PICKUP"
+  | "IN_TRANSIT"
+  | "AT_DELIVERY"
+  | "DELIVERED"
+  | "CANCELLED";
 
 export interface PositionStop {
   type: "PICKUP" | "DELIVERY";
@@ -148,11 +161,18 @@ export interface UpdateStatusResult {
   status: LoadStatus;
 }
 
-export interface ConfirmDeliveryResult {
-  ok: boolean;
-  oldStatus?: string;
-  newStatus?: "DELIVERED";
-  /** True when the load was already DELIVERED — the call just recorded the BOL timestamp. */
+/** Result of `cancelLoad`. */
+export interface CancelLoadResult {
+  ok: true;
+  loadNumber: string;
+  status: "CANCELLED";
+  /** Status the load had before cancellation. Absent on a repeat call. */
+  previousStatus?: string;
+  /** Absent on a repeat call. */
+  cancelledAt?: string;
+  /** From this moment driver pings are refused. Absent on a repeat call. */
+  trackingEndedAt?: string;
+  /** true when the load was already CANCELLED and nothing changed. */
   idempotent?: boolean;
 }
 
@@ -162,8 +182,8 @@ export interface Pricing {
     load_create: number;
     position_read: number;
     trip_stats: number;
-    status_update: number;
-    delivery_confirm: number;
+    cancel: number;
+    /** The list is open — the server may add keys for operations not listed here. */
     [operation: string]: number;
   };
 }
