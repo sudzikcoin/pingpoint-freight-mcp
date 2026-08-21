@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 — 2026-08-21
+
+Metadata only — no code changes.
+
+- **Changed** the package description now fits npm's 255-character limit, so the registry card reads in full instead of being cut mid-word. The same text is used in `server.json` for the MCP registry.
+- **Changed** requires `@suverselabs/pingpoint-sdk` ^0.4.1 (also a metadata-only release).
+
 ## 0.4.0 — 2026-08-21
 
 `cancel_load` replaces `confirm_delivery`; stop windows gain an end.

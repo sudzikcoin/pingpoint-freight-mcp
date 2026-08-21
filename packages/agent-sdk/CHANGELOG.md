@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-08-21
+
+Metadata only — no code changes.
+
+- **Changed** the package description now fits npm's 255-character limit, so the registry card reads in full instead of being cut mid-word.
+
 ## 0.4.0 — 2026-08-21
 
 Load cancellation replaces delivery confirmation; stop windows gain an end.

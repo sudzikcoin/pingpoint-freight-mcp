@@ -1,7 +1,7 @@
 {
   "name": "@suverselabs/pingpoint-sdk",
-  "version": "0.4.0",
-  "description": "TypeScript SDK for PingPoint freight tracking: live truck GPS and load visibility for logistics over one API key. Create a freight load, the driver joins from an SMS link in about a minute (no ELD provider, no annual contract), then read live position, GPS track, stop timeline and ETA, pull post-trip summary stats, and cancel a load you no longer need. Load statuses advance automatically from GPS geofencing — they can never be hand-set. Typed errors, idempotent retries, zero runtime dependencies. Prepaid per-call pricing: $0.65 per load, $0.02 per position or trip-stats read.",
+  "version": "0.4.1",
+  "description": "TypeScript SDK for PingPoint freight tracking: create a load, the driver joins from an SMS link, then read live truck GPS, stop timeline, ETA and post-trip stats, or cancel the load. Typed errors, zero deps, prepaid per call.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.cjs",
