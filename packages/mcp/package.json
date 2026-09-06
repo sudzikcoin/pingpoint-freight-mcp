@@ -1,6 +1,6 @@
 {
   "name": "@suverselabs/pingpoint-mcp",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "MCP server for freight tracking: your AI agent creates a load, the driver joins from an SMS link, then the agent reads live truck GPS, stop timeline, ETA and post-trip stats, or cancels it. Statuses come from GPS, never by hand.",
   "mcpName": "io.github.sudzikcoin/pingpoint",
   "license": "MIT",
@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
-    "@suverselabs/pingpoint-sdk": "^0.4.1",
+    "@suverselabs/pingpoint-sdk": "^0.4.2",
     "zod": "^3.24.1"
   },
   "devDependencies": {

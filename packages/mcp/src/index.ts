@@ -156,8 +156,14 @@ server.registerTool(
     description:
       "Read a load's live state by load number: current status, GPS track (the 500 most recent points, oldest first; " +
       "speed in mph, heading in degrees 0-359), stops with arrival/departure timestamps, " +
-      "on-time flag and distance covered over the full track (miles). Costs $0.02 per call from the broker's prepaid balance. " +
-      "Use when the user asks where a load is or how it is progressing. Do not poll in a loop — every call is billed.",
+      "on-time flag, distance covered over the full track (miles) and an ETA block for the next stop. " +
+      "Also shows the driver's side: driverTracking = NOT_BOUND (link never opened in the app), BOUND_SILENT (app bound, " +
+      "no position yet), DECLINED (driver refused location sharing, see declinedAt), REPORTING (positions arriving), " +
+      "PAUSED_BY_DRIVER (sharing paused from the app), null when no driver; plus inviteSentAt (driver-link SMS) and " +
+      "linkOpenedAt (link opened in a browser). Use these to explain a silent load instead of guessing from an empty track. " +
+      "Costs $0.02 per call from the broker's prepaid balance. " +
+      "Use when the user asks where a load is, how it is progressing, or whether the driver is sharing. " +
+      "Do not poll in a loop — every call is billed.",
     inputSchema: {
       loadNumber: z.string().describe("PingPoint load number, e.g. LD-2026-123456"),
     },

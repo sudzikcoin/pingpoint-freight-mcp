@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2 — 2026-09-06
+
+Driver-side tracking state on the position read; ETA and webhook event names typed.
+
+- **Added** `driverTracking` on `LoadPosition` — `NOT_BOUND` / `BOUND_SILENT` / `DECLINED` / `REPORTING` / `PAUSED_BY_DRIVER`, null when the load has no driver. Exported as `DriverTrackingState`. Answers "is the driver actually sharing?" without reading the GPS track.
+- **Added** `inviteSentAt`, `linkOpenedAt`, `declinedAt` on `LoadPosition` — when the driver-link SMS went out, when the link was first opened in a browser, when the driver declined location sharing (cleared once they agree).
+- **Added** `eta: EtaBlock` on `LoadPosition` — the ETA block the API has returned since 1.1.0 was missing from the type. Always present; reason-only when there is not enough data.
+- **Added** `WebhookEventType` — the six event names delivered to the broker's webhook URL, including the new `pingpoint.exception.raised` / `pingpoint.exception.resolved` (LATE, NO_SIGNAL, LONG_DWELL).
+- No runtime changes: the client sends the same requests as 0.4.1.
+
 ## 0.4.1 — 2026-08-21
 
 Metadata only — no code changes.

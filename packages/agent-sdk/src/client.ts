@@ -82,6 +82,10 @@ export class PingPointAgent {
    * Read a load's live state by load number (e.g. `LD-2026-123456`): current
    * status, GPS track (up to 500 points), stops with arrival/departure
    * timestamps, on-time flag, distance covered in miles and an ETA block.
+   * `driverTracking` says whether the driver is actually sharing
+   * (`NOT_BOUND` / `BOUND_SILENT` / `DECLINED` / `REPORTING` /
+   * `PAUSED_BY_DRIVER`); `inviteSentAt`, `linkOpenedAt` and `declinedAt`
+   * explain a silent load without reading the GPS track.
    * Costs $0.02 per call from the broker's prepaid balance — every call is
    * billed, so do not poll in a tight loop.
    *

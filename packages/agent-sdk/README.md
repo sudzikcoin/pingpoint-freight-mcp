@@ -33,7 +33,7 @@ Required on create: `driverPhone` (E.164) and the `pickups` / `deliveries` array
 | Method | What it does | Returns | Price |
 |---|---|---|---|
 | `createLoad(input, {idempotencyKey?})` | Creates the load; driver gets the app link by SMS | `loadNumber`, public `trackingLink`, driver web/app links, dedup flag | $0.65 |
-| `getPosition(loadNumber)` | Live state of the load | status, GPS track (last 500 points), stops with arrive/depart timestamps, distance, on-time flag, dwell times, ETA block | $0.02 |
+| `getPosition(loadNumber)` | Live state of the load | status, driver tracking state (`driverTracking`) with invite/open/decline timestamps, GPS track (last 500 points), stops with arrive/depart timestamps, distance, on-time flag, dwell times, ETA block | $0.02 |
 | `getTripStats(loadNumber)` | Post-trip summary over the whole GPS trip (best on a DELIVERED load) | `stats` with distance, duration, avg/max speed, hard accel/brake counts, city/highway/parked/night shares, GPS coverage, first/last ping | $0.02 |
 | `cancelLoad(loadNumber)` | Cancels the load: status CANCELLED, tracking stops, nothing deleted, no refund | `{ ok, loadNumber, previousStatus, status, cancelledAt, trackingEndedAt }`; a repeat call adds `idempotent: true` | free |
 | `updateStatus(loadNumber, status)` | Not part of the API — statuses are GPS-verified, see below | throws `ApiError` (HTTP 501, `body.code: "OPERATION_NOT_AVAILABLE"`) | — |
@@ -56,6 +56,10 @@ const pos = await pp.getPosition("LD-2026-042317");
   "status": "IN_TRANSIT",
   "createdAt": "2026-08-18T14:02:11.000Z",
   "deliveredAt": null,
+  "driverTracking": "REPORTING",
+  "inviteSentAt": "2026-08-18T14:02:12.000Z",
+  "linkOpenedAt": null,
+  "declinedAt": null,
   "distanceMiles": 412.7,
   "onTime": null,
   "delayMinutes": null,
@@ -140,6 +144,24 @@ const res = await pp.cancelLoad("LD-2026-815401");
 ```
 
 Tracking stops immediately: further driver pings are refused and the load leaves the driver app. Nothing is deleted — the stops and the GPS track recorded so far stay readable through `getPosition` and `getTripStats`. Money already spent on creating the load and on position reads is not refunded. Calling it again on the same load is safe: `{ ok: true, idempotent: true, loadNumber, status: "CANCELLED" }`. A DELIVERED load cannot be cancelled — that throws `LoadAlreadyDeliveredError` (409).
+
+## Is the driver actually sharing?
+
+`driverTracking` on the position read is the same word the PingPoint cabinet shows, so an agent can explain a silent load without reading the GPS track:
+
+| `driverTracking` | Meaning | Look at |
+|---|---|---|
+| `NOT_BOUND` | Driver link never opened in the app | `inviteSentAt` (SMS went out?), `linkOpenedAt` (opened in a browser but app not installed) |
+| `BOUND_SILENT` | App bound to the load, no position yet | wait for the first ping |
+| `DECLINED` | Driver tapped "Not now" on the location-consent screen | `declinedAt`; cleared once the driver agrees |
+| `REPORTING` | Positions arriving | `gpsTrack`, `eta` |
+| `PAUSED_BY_DRIVER` | Sharing paused from the app | `eta.tracking.state === "driver_paused"` |
+
+`null` means the load has no driver yet. Exported as the `DriverTrackingState` type.
+
+## Webhooks
+
+PingPoint pushes events to the webhook URL configured in the cabinet (Integrations → Webhooks); the SDK only types the event names as `WebhookEventType`: `pingpoint.load.created`, `pingpoint.load.updated`, `pingpoint.status.changed`, `pingpoint.load.completed`, `pingpoint.exception.raised`, `pingpoint.exception.resolved`. Every payload carries the load block (including `driverTracking`); the exception events add `exception: { id, type: "LATE" | "NO_SIGNAL" | "LONG_DWELL", detectedAt, resolvedAt, details }`. Details and signature verification: https://pingpoint.suverse.io/docs/webhooks
 
 ## Getting a key
 

@@ -35,7 +35,7 @@ Restart the agent and the tools appear.
 | Tool | What it does | Returns | Price |
 |---|---|---|---|
 | `create_load` | Creates a freight load (multi-stop supported); PingPoint texts the driver app link to `driverPhone` | `loadNumber`, public `trackingLink`, driver web/app links, dedup flag | $0.65 |
-| `get_load_position` | Live state of a load by load number | status, GPS track (last 500 points), stops with arrive/depart timestamps, distance covered, on-time flag, dwell times, ETA block | $0.02 |
+| `get_load_position` | Live state of a load by load number | status, driver tracking state (`driverTracking`) with invite/open/decline timestamps, GPS track (last 500 points), stops with arrive/depart timestamps, distance covered, on-time flag, dwell times, ETA block | $0.02 |
 | `get_trip_stats` | Post-trip summary over the whole GPS trip (best on a DELIVERED load) | `stats` with distance, duration, avg/max speed, hard accel/brake counts, city/highway/parked/night shares, GPS coverage, first/last ping | $0.02 |
 | `cancel_load` | Cancels the load: status CANCELLED, tracking stops, nothing deleted, no refund | `{ ok, loadNumber, previousStatus, status, cancelledAt, trackingEndedAt }` | free |
 | `update_load_status` | Not part of the API — statuses are GPS-verified, see below | HTTP 501 `OPERATION_NOT_AVAILABLE` | — |
@@ -59,6 +59,10 @@ Required to create a load: `driverPhone` (E.164 — the driver app link is sent 
   "status": "IN_TRANSIT",
   "createdAt": "2026-08-18T14:02:11.000Z",
   "deliveredAt": null,
+  "driverTracking": "REPORTING",
+  "inviteSentAt": "2026-08-18T14:02:12.000Z",
+  "linkOpenedAt": null,
+  "declinedAt": null,
   "distanceMiles": 412.7,
   "onTime": null,
   "delayMinutes": null,
@@ -121,6 +125,24 @@ Required to create a load: `driverPhone` (E.164 — the driver app link is sent 
 ```
 
 Distances are miles, speeds are mph, percentages are 0–100, timestamps are UTC.
+
+## Is the driver actually sharing?
+
+`driverTracking` in the `get_load_position` answer is the same word the PingPoint cabinet shows, so the agent can explain a silent load without guessing from an empty track:
+
+| `driverTracking` | Meaning | Look at |
+|---|---|---|
+| `NOT_BOUND` | Driver link never opened in the app | `inviteSentAt` (SMS went out?), `linkOpenedAt` (opened in a browser but app not installed) |
+| `BOUND_SILENT` | App bound to the load, no position yet | wait for the first ping |
+| `DECLINED` | Driver tapped "Not now" on the location-consent screen | `declinedAt`; cleared once the driver agrees |
+| `REPORTING` | Positions arriving | `gpsTrack`, `eta` |
+| `PAUSED_BY_DRIVER` | Sharing paused from the app | `eta.tracking.state === "driver_paused"` |
+
+`null` means the load has no driver yet.
+
+## Webhooks
+
+Push notifications (`pingpoint.load.created`, `pingpoint.load.updated`, `pingpoint.status.changed`, `pingpoint.load.completed`, `pingpoint.exception.raised`, `pingpoint.exception.resolved` — the last two for LATE / NO_SIGNAL / LONG_DWELL) are configured in the cabinet, not through MCP tools: https://pingpoint.suverse.io/docs/webhooks
 
 ## Getting a key
 

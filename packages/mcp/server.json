@@ -1,20 +1,20 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sudzikcoin/pingpoint",
-  "description": "Live truck GPS tracking: create loads, read live position, ETA and trip stats, cancel a load.",
+  "description": "Live truck GPS: create loads, read position, ETA, driver state and trip stats, cancel a load.",
   "repository": {
     "url": "https://github.com/sudzikcoin/pingpoint-freight-mcp",
     "source": "github",
     "subfolder": "packages/mcp"
   },
   "websiteUrl": "https://pingpoint.suverse.io/docs",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@suverselabs/pingpoint-mcp",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "transport": {
         "type": "stdio"
       },

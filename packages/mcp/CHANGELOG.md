@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 — 2026-09-06
+
+`get_load_position` now tells the agent whether the driver is actually sharing.
+
+- **Changed** `get_load_position` description — the response carries `driverTracking` (`NOT_BOUND` / `BOUND_SILENT` / `DECLINED` / `REPORTING` / `PAUSED_BY_DRIVER`) plus `inviteSentAt`, `linkOpenedAt`, `declinedAt`, so an agent can explain a silent load (link never opened, consent declined, sharing paused) instead of guessing from an empty GPS track. The ETA block is now mentioned too.
+- **Changed** registry description (`server.json`) mentions driver state; still under the 100-character limit.
+- **Changed** requires `@suverselabs/pingpoint-sdk` ^0.4.2 (typed `driverTracking`, `eta`, `WebhookEventType`).
+- Webhooks: PingPoint now emits `pingpoint.exception.raised` / `pingpoint.exception.resolved` (LATE, NO_SIGNAL, LONG_DWELL). Webhooks are configured in the cabinet, not through MCP tools — see https://pingpoint.suverse.io/docs/webhooks.
+
 ## 0.4.1 — 2026-08-21
 
 Metadata only — no code changes.

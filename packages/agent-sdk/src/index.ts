@@ -19,6 +19,8 @@ export type {
   CreateLoadResult,
   DriverResolution,
   LoadStatus,
+  DriverTrackingState,
+  EtaBlock,
   LoadPosition,
   PositionStop,
   GpsPoint,
@@ -28,4 +30,5 @@ export type {
   CancelLoadResult,
   Pricing,
   Balance,
+  WebhookEventType,
 } from "./types.js";

@@ -96,12 +96,62 @@ export interface GpsPoint {
   ts: string;
 }
 
+/**
+ * Driver-side tracking state — the same word the PingPoint cabinet shows.
+ * - `NOT_BOUND` — the driver link was never opened in the app.
+ * - `BOUND_SILENT` — the app is bound to the load but has never sent a position.
+ * - `DECLINED` — the driver tapped "Not now" on the location-consent screen (see `declinedAt`).
+ * - `REPORTING` — positions are arriving.
+ * - `PAUSED_BY_DRIVER` — location sharing was paused from the app.
+ */
+export type DriverTrackingState =
+  | "NOT_BOUND"
+  | "BOUND_SILENT"
+  | "DECLINED"
+  | "REPORTING"
+  | "PAUSED_BY_DRIVER";
+
+/**
+ * ETA block computed from the stored route geometry and the latest position.
+ * Fail-soft: when there is not enough data every estimate is null and
+ * `reason` says why (e.g. `no_position`, `stale_position`, `en_route_to_pickup`,
+ * `at_final_stop`, `load_not_active`, `no_route_geometry`).
+ */
+export interface EtaBlock {
+  /** The stop the truck is heading to; null when there is none left. */
+  nextStop: { type: "PICKUP" | "DELIVERY" | string; sequence: number; city: string | null; state: string | null } | null;
+  /** Receiving window of `nextStop`, ISO 8601. */
+  receivingWindow: { from: string | null; to: string | null } | null;
+  /** Remaining route distance to `nextStop`, miles. */
+  distanceToNextStopMi: number | null;
+  /** Pure driving time to `nextStop`, hours (2 decimals). */
+  driveTimeHours: number | null;
+  /** Whether the truck is moving per the most recent pings. */
+  moving: boolean | null;
+  /** How long the truck has been stopped, minutes; null while moving or unknown. */
+  stoppedForMinutes: number | null;
+  /** Estimated arrival window at `nextStop`, ISO 8601. `to` is null when only a point estimate exists. */
+  etaWindow: { from: string; to: string | null } | null;
+  /** Data-freshness of the position feeding the estimate. */
+  tracking: { state: "pinging" | "driver_paused" | "no_data"; noDataForMinutes: number | null };
+  /** Why no estimate could be made; null when `etaWindow` is set. */
+  reason: string | null;
+}
+
 export interface LoadPosition {
   loadNumber: string;
   pingpointLoadId: string;
   status: LoadStatus | string;
   createdAt: string;
   deliveredAt: string | null;
+  /** Driver-side tracking state; null when the load has no driver. */
+  driverTracking: DriverTrackingState | null;
+  /** When the driver-link SMS was last sent to the driver's phone, ISO 8601. null if no SMS went out. */
+  inviteSentAt: string | null;
+  /** First time the driver link was opened in a browser (app not installed at that moment). null if never. */
+  linkOpenedAt: string | null;
+  /** When the driver declined location sharing on the app's consent screen. Cleared (null) once the driver agrees. */
+  declinedAt: string | null;
   /** Haversine over the GPS track, miles. Null until there are at least 2 pings. */
   distanceMiles: number | null;
   onTime: boolean | null;
@@ -111,7 +161,24 @@ export interface LoadPosition {
   stops: PositionStop[];
   gpsTrack: GpsPoint[];
   pingCount: number;
+  /** ETA to the next stop, always present; reason-only when there is not enough data. */
+  eta: EtaBlock;
 }
+
+/**
+ * Event names delivered to the broker's webhook URL (configured in the
+ * cabinet: Integrations -> Webhooks). Every payload carries the load block
+ * (loadNumber, status, `driverTracking`, …). `pingpoint.exception.raised` /
+ * `pingpoint.exception.resolved` add an `exception` object:
+ * `{ id, type: "LATE" | "NO_SIGNAL" | "LONG_DWELL", detectedAt, resolvedAt, details }`.
+ */
+export type WebhookEventType =
+  | "pingpoint.load.created"
+  | "pingpoint.load.updated"
+  | "pingpoint.status.changed"
+  | "pingpoint.load.completed"
+  | "pingpoint.exception.raised"
+  | "pingpoint.exception.resolved";
 
 /**
  * Aggregated summary of a load's whole GPS trip, computed on demand over
