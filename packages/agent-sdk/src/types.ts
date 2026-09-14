@@ -3,6 +3,7 @@
  * Field names are taken from the server's actual responses, not invented
  * here — PingPoint is the single validator.
  */
+import type { X402Receipt } from "./x402.js";
 
 /** One stop of a load. Address, city, state and zip are required per stop. */
 export interface StopInput {
@@ -65,6 +66,8 @@ export interface CreateLoadResult {
   unresolvedTruckNumber?: string;
   /** True when an existing load with the same customerRef was returned instead of creating a new one. */
   deduplicated?: boolean;
+  /** Wallet mode only: the settled x402 payment (tx hash, payer, amount). */
+  payment?: X402Receipt;
 }
 
 export type LoadStatus =
@@ -163,6 +166,8 @@ export interface LoadPosition {
   pingCount: number;
   /** ETA to the next stop, always present; reason-only when there is not enough data. */
   eta: EtaBlock;
+  /** Wallet mode only: the settled x402 payment (tx hash, payer, amount). */
+  payment?: X402Receipt;
 }
 
 /**
@@ -220,6 +225,8 @@ export interface TripStatsResult {
   /** PingPoint internal load id (UUID). */
   loadId: string;
   stats: TripStats;
+  /** Wallet mode only: the settled x402 payment (tx hash, payer, amount). */
+  payment?: X402Receipt;
 }
 
 export interface UpdateStatusResult {
@@ -241,10 +248,15 @@ export interface CancelLoadResult {
   trackingEndedAt?: string;
   /** true when the load was already CANCELLED and nothing changed. */
   idempotent?: boolean;
+  /** Wallet mode only: the zero-value authorization that identified the wallet (no transaction). */
+  payment?: X402Receipt;
 }
 
 export interface Pricing {
-  currency: "USD";
+  /** "USD" with an API key (prepaid balance); "USDC" in wallet mode (x402 offers). */
+  currency: "USD" | "USDC";
+  /** Wallet mode only: the network the USDC prices were quoted for. */
+  network?: string;
   prices: {
     load_create: number;
     position_read: number;

@@ -1,4 +1,4 @@
-import { mapError, PingPointAgentError, ApiError } from "./errors.js";
+import { mapError, PingPointAgentError, ApiError, PaymentError, WalletModeError } from "./errors.js";
 import type {
   Balance,
   CancelLoadResult,
@@ -10,48 +10,131 @@ import type {
   TripStatsResult,
   UpdateStatusResult,
 } from "./types.js";
+import {
+  buildPaymentHeader,
+  formatUsdc,
+  parseUsdc,
+  receiptFromHeader,
+  resolveNetwork,
+  selectOffer,
+  type PaymentRequirements,
+  type X402Network,
+  type X402NetworkKey,
+  type X402Signer,
+} from "./x402.js";
 
-export interface PingPointAgentOptions {
-  /** Your sup_agent_… key. Issued from the PingPoint cabinet (Integrations → Agent API), delivered by e-mail. */
-  apiKey: string;
-  /** Defaults to https://api.suverse.io */
+interface CommonOptions {
+  /**
+   * API base URL. Defaults to https://api.suverse.io with an API key and to
+   * https://pingpoint.suverse.io with a wallet (the x402 door lives on the
+   * PingPoint host itself, not behind the key gateway).
+   */
   baseUrl?: string;
   /** Custom fetch implementation (tests, instrumentation). Defaults to global fetch. */
   fetch?: typeof fetch;
 }
 
+/** Auth with a `sup_agent_…` key: paid calls debit the broker's prepaid USD balance. */
+export interface PingPointAgentKeyOptions extends CommonOptions {
+  /** Your sup_agent_… key. Issued from the PingPoint cabinet (Integrations → Agent API), delivered by e-mail. */
+  apiKey: string;
+  wallet?: undefined;
+  network?: undefined;
+  maxUsdcPerCall?: undefined;
+}
+
+/**
+ * Auth with a wallet (x402): no account, no key — every paid call is settled
+ * in USDC on Arc from the wallet, per call. See README, "Pay per call with
+ * USDC on Arc".
+ */
+export interface PingPointAgentWalletOptions extends CommonOptions {
+  apiKey?: undefined;
+  /** EIP-712 signer for the paying wallet; a viem `privateKeyToAccount(key)` works as-is. */
+  wallet: X402Signer;
+  /** Network to pay on. `arc-testnet` today; `arc-mainnet` once Circle publishes USDC there. */
+  network: X402NetworkKey;
+  /**
+   * Safety cap: refuse (with `WalletModeError`, before signing) any 402 offer
+   * above this many USDC. Defaults to 1 — above every current price.
+   */
+  maxUsdcPerCall?: number;
+}
+
+export type PingPointAgentOptions = PingPointAgentKeyOptions | PingPointAgentWalletOptions;
+
 const DEFAULT_BASE_URL = "https://api.suverse.io";
+const DEFAULT_WALLET_BASE_URL = "https://pingpoint.suverse.io";
+const DEFAULT_MAX_USDC_PER_CALL = 1;
+
+type WalletAuth = { signer: X402Signer; network: X402Network; maxPerCall: bigint };
 
 /**
  * Typed client for the PingPoint Agent API (`https://api.suverse.io/v1/agent/*`).
  *
- * Auth: `Authorization: Bearer sup_agent_…` (key issued in the PingPoint
- * cabinet, Integrations → Agent API). Every non-2xx answer throws a typed
- * subclass of `PingPointAgentError` with `.status` and the raw `.body`;
- * nothing is retried automatically. Paid operations debit the broker's
- * prepaid balance: $0.65 per load created, $0.02 per position or trip-stats
- * read — everything else is free.
+ * Auth, one of two:
+ * - `apiKey` — `Authorization: Bearer sup_agent_…` (key issued in the
+ *   PingPoint cabinet, Integrations → Agent API). Paid operations debit the
+ *   broker's prepaid balance: $0.65 per load created, $0.02 per position or
+ *   trip-stats read — everything else is free.
+ * - `wallet` + `network` — x402: the same operations paid per call in USDC
+ *   on Arc, straight from the wallet (0.65 / 0.02 / 0.02 USDC; cancel free).
+ *   No account, no key; a wallet only ever sees the loads it created.
+ *
+ * Every non-2xx answer throws a typed subclass of `PingPointAgentError` with
+ * `.status` and the raw `.body`; nothing is retried automatically.
  */
 export class PingPointAgent {
-  private readonly apiKey: string;
+  private readonly apiKey: string | null;
+  private readonly wallet: WalletAuth | null;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: PingPointAgentOptions) {
-    if (!options?.apiKey || typeof options.apiKey !== "string") {
-      throw new Error("PingPointAgent: apiKey is required (sup_agent_…)");
+    const hasKey = typeof options?.apiKey === "string" && options.apiKey.length > 0;
+    const hasWallet = !!options?.wallet;
+    if (hasKey && hasWallet) {
+      throw new Error("PingPointAgent: pass either apiKey or wallet, not both");
     }
-    this.apiKey = options.apiKey;
-    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    if (!hasKey && !hasWallet) {
+      throw new Error("PingPointAgent: apiKey is required (sup_agent_…) — or pass wallet + network to pay per call with USDC");
+    }
+    if (hasWallet) {
+      const w = options as PingPointAgentWalletOptions;
+      if (!/^0x[0-9a-fA-F]{40}$/.test(String(w.wallet.address)) || typeof w.wallet.signTypedData !== "function") {
+        throw new Error("PingPointAgent: wallet must expose `address` (0x…) and `signTypedData()` — a viem local account works as-is");
+      }
+      if (!w.network) throw new Error("PingPointAgent: network is required with a wallet (e.g. \"arc-testnet\")");
+      const network = resolveNetwork(w.network);
+      const cap = w.maxUsdcPerCall ?? DEFAULT_MAX_USDC_PER_CALL;
+      if (!(typeof cap === "number" && Number.isFinite(cap) && cap >= 0)) throw new Error("PingPointAgent: maxUsdcPerCall must be a non-negative number");
+      this.wallet = { signer: w.wallet, network, maxPerCall: parseUsdc(cap, network.decimals) };
+      this.apiKey = null;
+    } else {
+      this.apiKey = (options as PingPointAgentKeyOptions).apiKey;
+      this.wallet = null;
+    }
+    this.baseUrl = (options.baseUrl ?? (this.wallet ? DEFAULT_WALLET_BASE_URL : DEFAULT_BASE_URL)).replace(/\/+$/, "");
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     if (typeof this.fetchImpl !== "function") {
       throw new Error("PingPointAgent: global fetch is not available — use Node >= 18 or pass options.fetch");
     }
   }
 
+  /** "key" or "wallet" — which credential this client was built with. */
+  get authMode(): "key" | "wallet" {
+    return this.wallet ? "wallet" : "key";
+  }
+
+  /** Paying wallet address in wallet mode; null with an API key. */
+  get walletAddress(): `0x${string}` | null {
+    return this.wallet?.signer.address ?? null;
+  }
+
   /**
    * Create a freight load and get back a public tracking link plus a driver
-   * app link. Costs $0.65 from the broker's prepaid balance.
+   * app link. Costs $0.65 from the broker's prepaid balance (0.65 USDC from
+   * the wallet in wallet mode; at most 20 loads per 24 hours per wallet).
    *
    * Required: `driverPhone` (E.164, e.g. `+14155551234` — PingPoint sends the
    * driver link to this number) and at least one pickup and one delivery stop;
@@ -69,10 +152,12 @@ export class PingPointAgent {
    * Throws: `MissingFieldsError` (400, `.fields` names them),
    * `InvalidDriverPhoneError` (400), `InsufficientFundsError` (402 — nothing
    * was created or charged; top up in the cabinet), `UnknownBrokerError` (422),
-   * `BillingUnavailableError` (503 — retry later).
+   * `BillingUnavailableError` (503 — retry later). Wallet mode: `PaymentError`
+   * (402 — e.g. `INSUFFICIENT_BALANCE`, nothing created), `RateLimitedError`
+   * (429 — daily cap or driver phone used by another wallet within the hour).
    */
   async createLoad(input: CreateLoadInput, options?: { idempotencyKey?: string }): Promise<CreateLoadResult> {
-    return this.request<CreateLoadResult>("POST", "/v1/agent/loads", {
+    return this.request<CreateLoadResult>("POST", this.loadsPath(), {
       body: input,
       idempotencyKey: options?.idempotencyKey,
     });
@@ -86,15 +171,16 @@ export class PingPointAgent {
    * (`NOT_BOUND` / `BOUND_SILENT` / `DECLINED` / `REPORTING` /
    * `PAUSED_BY_DRIVER`); `inviteSentAt`, `linkOpenedAt` and `declinedAt`
    * explain a silent load without reading the GPS track.
-   * Costs $0.02 per call from the broker's prepaid balance — every call is
-   * billed, so do not poll in a tight loop.
+   * Costs $0.02 per call from the broker's prepaid balance (0.02 USDC in
+   * wallet mode) — every call is billed, so do not poll in a tight loop.
    *
    * Throws: `NotFoundError` (404 — no load with this number),
-   * `ForbiddenError` (403 — the load belongs to another broker),
-   * `InsufficientFundsError` (402), `BillingUnavailableError` (503).
+   * `ForbiddenError` (403 — the load belongs to another broker, or in wallet
+   * mode to another wallet; nothing charged), `InsufficientFundsError` (402),
+   * `BillingUnavailableError` (503), `PaymentError` (wallet mode 402).
    */
   async getPosition(loadNumber: string): Promise<LoadPosition> {
-    return this.request<LoadPosition>("GET", `/v1/agent/loads/${encodeURIComponent(loadNumber)}`);
+    return this.request<LoadPosition>("GET", this.loadsPath(loadNumber));
   }
 
   /**
@@ -104,16 +190,17 @@ export class PingPointAgent {
    * shares (percent 0–100) and GPS coverage. Meant for a completed
    * (DELIVERED) load — post-trip scoring, CO2 estimation, detention
    * evidence; on an in-progress load it returns the trip so far. Costs $0.02
-   * per call from the broker's prepaid balance (same price as a position
-   * read). For where the truck is right now use `getPosition` instead.
+   * per call from the broker's prepaid balance (0.02 USDC in wallet mode —
+   * same price as a position read). For where the truck is right now use
+   * `getPosition` instead.
    *
    * Throws: `NotFoundError` (404 — no load with this number),
-   * `ForbiddenError` (403 — the load belongs to another broker),
+   * `ForbiddenError` (403 — the load belongs to another broker or wallet),
    * `InsufficientFundsError` (402 — nothing was charged),
-   * `UnknownBrokerError` (422).
+   * `UnknownBrokerError` (422), `PaymentError` (wallet mode 402).
    */
   async getTripStats(loadNumber: string): Promise<TripStatsResult> {
-    return this.request<TripStatsResult>("GET", `/v1/agent/loads/${encodeURIComponent(loadNumber)}/trip-stats`);
+    return this.request<TripStatsResult>("GET", `${this.loadsPath(loadNumber)}/trip-stats`);
   }
 
   /**
@@ -124,10 +211,17 @@ export class PingPointAgent {
    * status can never be hand-set or spoofed: every status you read from
    * `getPosition` is backed by the truck's recorded position. Kept only so a
    * caller that tries it gets a typed error instead of a mystery. To stop a
-   * load you no longer need, use `cancelLoad`.
+   * load you no longer need, use `cancelLoad`. In wallet mode the error is
+   * raised locally, without spending an authorization nonce.
    */
   async updateStatus(loadNumber: string, status: LoadStatus): Promise<UpdateStatusResult> {
-    return this.request<UpdateStatusResult>("PATCH", `/v1/agent/loads/${encodeURIComponent(loadNumber)}/status`, {
+    if (this.wallet) {
+      throw new ApiError("Operation not available: load statuses are GPS-verified and cannot be set by hand", 501, {
+        error: "Operation not available",
+        code: "OPERATION_NOT_AVAILABLE",
+      });
+    }
+    return this.request<UpdateStatusResult>("PATCH", `${this.loadsPath(loadNumber)}/status`, {
       body: { status },
     });
   }
@@ -135,9 +229,11 @@ export class PingPointAgent {
   /**
    * Cancel a load you no longer need: the status becomes CANCELLED and
    * tracking stops — further driver pings are refused and the load drops out
-   * of the driver app. Free. Nothing is deleted: the load, its stops and the
-   * GPS track recorded so far stay readable. Money already spent on creating
-   * the load and on position reads is NOT refunded.
+   * of the driver app. Free (in wallet mode the wallet signs a zero-value
+   * authorization that proves ownership; no transaction). Nothing is deleted:
+   * the load, its stops and the GPS track recorded so far stay readable.
+   * Money already spent on creating the load and on position reads is NOT
+   * refunded.
    *
    * Idempotent — cancelling an already-cancelled load changes nothing and
    * answers `{ ok: true, idempotent: true }`.
@@ -146,30 +242,83 @@ export class PingPointAgent {
    * NOT retry), `NotFoundError` (404), `ForbiddenError` (403).
    */
   async cancelLoad(loadNumber: string): Promise<CancelLoadResult> {
-    return this.request<CancelLoadResult>(
-      "POST",
-      `/v1/agent/loads/${encodeURIComponent(loadNumber)}/cancel`,
-      { body: {} },
-    );
+    return this.request<CancelLoadResult>("POST", `${this.loadsPath(loadNumber)}/cancel`, { body: {} });
   }
 
   /**
-   * Current USD price list for agent operations (`load_create`,
-   * `position_read`, `trip_stats`, `cancel`, …). Free. Check it when the user
-   * asks what an action costs, or before cost-sensitive bulk work — never
-   * hardcode prices. The object is open: treat unknown keys as informational.
+   * Current price list for agent operations (`load_create`, `position_read`,
+   * `trip_stats`, `cancel`, …). Free. Check it when the user asks what an
+   * action costs, or before cost-sensitive bulk work — never hardcode prices.
+   * The object is open: treat unknown keys as informational.
+   *
+   * With an API key the prices are USD (prepaid balance). In wallet mode the
+   * SDK collects the server's 402 offers for each operation (three unpaid
+   * probe requests, nothing signed, nothing charged) and reports them in
+   * USDC with the network they were quoted for.
    */
   async getPricing(): Promise<Pricing> {
-    return this.request<Pricing>("GET", "/v1/agent/pricing");
+    if (!this.wallet) return this.request<Pricing>("GET", "/v1/agent/pricing");
+    const probe = "LD-0000-000000";
+    const [create, read, stats] = await Promise.all([
+      this.probeOffer("POST", this.loadsPath(), {}),
+      this.probeOffer("GET", this.loadsPath(probe)),
+      this.probeOffer("GET", `${this.loadsPath(probe)}/trip-stats`),
+    ]);
+    const d = this.wallet.network.decimals;
+    return {
+      currency: "USDC",
+      network: this.wallet.network.key,
+      prices: {
+        load_create: Number(formatUsdc(create.maxAmountRequired, d)),
+        position_read: Number(formatUsdc(read.maxAmountRequired, d)),
+        trip_stats: Number(formatUsdc(stats.maxAmountRequired, d)),
+        cancel: 0,
+      },
+    };
   }
 
   /**
    * The broker's prepaid USD balance that pays for load creation ($0.65) and
    * position reads ($0.02). Free. Check it before creating loads when funds
    * are in doubt — a 402 on a paid call means nothing was charged.
+   *
+   * Not available in wallet mode (throws `WalletModeError`): the balance is
+   * the wallet's USDC on-chain — read it from the chain (the MCP server does).
    */
   async getBalance(): Promise<Balance> {
+    if (this.wallet) {
+      throw new WalletModeError(
+        `getBalance is not available with a wallet: the balance is the USDC held by ${this.wallet.signer.address} on ${this.wallet.network.key} — read it on-chain`,
+      );
+    }
     return this.request<Balance>("GET", "/v1/agent/balance");
+  }
+
+  /** Path of the loads resource for the active door: key gateway vs x402 door. */
+  private loadsPath(loadNumber?: string): string {
+    const prefix = this.wallet ? "/api/internal/loads" : "/v1/agent/loads";
+    return loadNumber === undefined ? prefix : `${prefix}/${encodeURIComponent(loadNumber)}`;
+  }
+
+  /** Wallet mode: an unpaid request just to read the 402 offer. */
+  private async probeOffer(method: string, path: string, body?: unknown): Promise<PaymentRequirements> {
+    const res = await this.send(method, path, { body });
+    if (res.status !== 402) {
+      throw new ApiError(`PingPointAgent: expected a 402 offer for ${method} ${path}, got ${res.status}`, res.status, res.body);
+    }
+    const offer = selectOffer((res.body as any)?.accepts, this.wallet!.network);
+    if (!offer) throw this.networkMismatch(res.body);
+    return offer;
+  }
+
+  private networkMismatch(body: unknown): PaymentError {
+    const offered = Array.isArray((body as any)?.accepts) ? (body as any).accepts.map((a: any) => a?.network).join(", ") : "none";
+    return new PaymentError(
+      `PingPointAgent: the server offers no x402 payment on ${this.wallet!.network.key} (offered: ${offered})`,
+      402,
+      body,
+      "PAYMENT_NETWORK_MISMATCH",
+    );
   }
 
   private async request<T>(
@@ -177,12 +326,46 @@ export class PingPointAgent {
     path: string,
     options?: { body?: unknown; idempotencyKey?: string },
   ): Promise<T> {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.apiKey}`,
-      Accept: "application/json",
-    };
+    if (!this.wallet) {
+      const res = await this.send(method, path, options);
+      if (!res.ok) throw mapError(res.status, res.body);
+      return res.body as T;
+    }
+
+    // Wallet mode: unpaid request → 402 offer → sign → paid retry.
+    const first = await this.send(method, path, options);
+    if (first.status !== 402) {
+      if (!first.ok) throw mapError(first.status, first.body, { wallet: true });
+      return first.body as T; // nothing to pay (e.g. server without the x402 door)
+    }
+    const offer = selectOffer((first.body as any)?.accepts, this.wallet.network);
+    if (!offer) throw this.networkMismatch(first.body);
+    const amount = BigInt(offer.maxAmountRequired);
+    if (amount > this.wallet.maxPerCall) {
+      throw new WalletModeError(
+        `PingPointAgent: the server asks ${formatUsdc(amount, this.wallet.network.decimals)} USDC for ${method} ${path}, above maxUsdcPerCall=${formatUsdc(this.wallet.maxPerCall, this.wallet.network.decimals)} — not signed`,
+      );
+    }
+    const xPayment = await buildPaymentHeader(this.wallet.signer, offer, this.wallet.network);
+    const paid = await this.send(method, path, { ...options, xPayment });
+    if (!paid.ok) throw mapError(paid.status, paid.body, { wallet: true });
+    const receipt = receiptFromHeader(paid.paymentResponse, offer, this.wallet.network);
+    if (receipt && paid.body && typeof paid.body === "object" && !Array.isArray(paid.body)) {
+      (paid.body as any).payment = receipt;
+    }
+    return paid.body as T;
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    options?: { body?: unknown; idempotencyKey?: string; xPayment?: string },
+  ): Promise<{ ok: boolean; status: number; body: unknown; paymentResponse: string | null }> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
     if (options?.body !== undefined) headers["Content-Type"] = "application/json";
     if (options?.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
+    if (options?.xPayment) headers["X-PAYMENT"] = options.xPayment;
 
     let response: Response;
     try {
@@ -204,11 +387,7 @@ export class PingPointAgent {
         body = text;
       }
     }
-
-    if (!response.ok) {
-      throw mapError(response.status, body);
-    }
-    return body as T;
+    return { ok: response.ok, status: response.status, body, paymentResponse: response.headers.get("x-payment-response") };
   }
 }
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 — 2026-09-14
+
+Second way to authenticate: a wallet instead of an API key, paying per call with USDC on Arc over x402.
+
+- **Added** `new PingPointAgent({ wallet, network })` — `wallet` is any EIP-712 signer with `address` + `signTypedData()` (a viem `privateKeyToAccount(key)` fits as-is), `network` is `"arc-testnet"` today (`"arc-mainnet"` is reserved and throws until Circle publishes USDC there). Exactly one of `apiKey` / `wallet` must be given.
+- **Added** the x402 handshake inside the client: an unpaid request, the server's `402` offer (`accepts[]`), an EIP-3009 `TransferWithAuthorization` signed for exactly the quoted amount, and one paid retry with `X-PAYMENT`. The offer is cross-checked against the built-in network table (asset, chain id) before anything is signed; the SDK never talks to an RPC. Free operations (`cancelLoad`) sign a zero-value authorization that proves ownership.
+- **Added** `payment?: X402Receipt` on `CreateLoadResult`, `LoadPosition`, `TripStatsResult` and `CancelLoadResult` — transaction hash, payer, amount in USDC and an explorer link, decoded from `X-PAYMENT-RESPONSE`.
+- **Added** `maxUsdcPerCall` option (default 1 USDC): an offer above it is refused before signing with `WalletModeError`.
+- **Added** errors: `PaymentError` (402 in wallet mode, `.code` = `INSUFFICIENT_BALANCE`, `NONCE_USED`, `SETTLEMENT_FAILED`, `PAYMENT_NETWORK_MISMATCH`, …), `RateLimitedError` (429 `X402_DAILY_LIMIT` — 20 loads per 24 h per wallet — and `X402_DRIVER_PHONE_BUSY`), `WalletModeError` (a method that has no meaning for the active mode).
+- **Added** `authMode`, `walletAddress` getters; `X402_NETWORKS`, `formatUsdc`, `parseUsdc` and the `X402Signer` / `X402Receipt` / `PaymentRequirements` types.
+- **Changed** `getPricing()` in wallet mode collects the server's 402 offers (three unpaid probes, nothing signed) and reports `{ currency: "USDC", network, prices }`; `Pricing.currency` is now `"USD" | "USDC"`. `getBalance()` throws `WalletModeError` with a wallet — the balance is the wallet's USDC on-chain.
+- **Changed** the wallet door lives on the PingPoint host itself: default `baseUrl` is `https://pingpoint.suverse.io` and paths are `/api/internal/loads…` in wallet mode. Key mode is untouched: same host, paths, headers and errors as 0.4.2.
+- Still zero runtime dependencies.
+
 ## 0.4.2 — 2026-09-06
 
 Driver-side tracking state on the position read; ETA and webhook event names typed.

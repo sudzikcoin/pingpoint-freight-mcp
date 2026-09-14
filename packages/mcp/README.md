@@ -2,7 +2,7 @@
 
 MCP server that gives an AI agent a **live truck GPS position**: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and cancel a load you no longer need.
 
-No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes.
+No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC on Arc](#pay-per-call-with-usdc-on-arc) from a wallet.
 
 ## Install
 
@@ -144,6 +144,49 @@ Distances are miles, speeds are mph, percentages are 0–100, timestamps are UTC
 
 Push notifications (`pingpoint.load.created`, `pingpoint.load.updated`, `pingpoint.status.changed`, `pingpoint.load.completed`, `pingpoint.exception.raised`, `pingpoint.exception.resolved` — the last two for LATE / NO_SIGNAL / LONG_DWELL) are configured in the cabinet, not through MCP tools: https://pingpoint.suverse.io/docs/webhooks
 
+## Pay per call with USDC on Arc
+
+No account, no key: point the server at a wallet and every paid tool call is settled from it in USDC on Arc over [x402](https://x402.org) (HTTP 402 + a signed USDC transfer authorization). PingPoint's relayer submits the transfer and pays the gas; the server only signs.
+
+```bash
+echo "0x<64 hex private key>" > ~/.pingpoint-wallet.key && chmod 600 ~/.pingpoint-wallet.key
+claude mcp add pingpoint --env PINGPOINT_WALLET_KEY_FILE=$HOME/.pingpoint-wallet.key --env PINGPOINT_NETWORK=arc-testnet -- npx -y @suverselabs/pingpoint-mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "pingpoint": {
+      "command": "npx",
+      "args": ["-y", "@suverselabs/pingpoint-mcp"],
+      "env": {
+        "PINGPOINT_WALLET_KEY_FILE": "/home/me/.pingpoint-wallet.key",
+        "PINGPOINT_NETWORK": "arc-testnet"
+      }
+    }
+  }
+}
+```
+
+Fund the wallet with USDC on Arc testnet (ask `get_balance` — it returns the address and the balance), then use the tools as usual. Paid results carry a `payment` block with the transaction hash and an explorer link:
+
+```json
+{ "loadNumber": "LD-2026-983963", "trackingLink": "https://pingpoint.suverse.io/track/…",
+  "payment": { "transaction": "0x9fadc85a…", "network": "arc-testnet", "payer": "0x0bD4…6FbA",
+               "amountUsdc": "0.65", "explorerUrl": "https://testnet.arcscan.app/tx/0x9fadc85a…" } }
+```
+
+| Tool | Price (USDC) | Notes |
+|---|---|---|
+| `create_load` | 0.65 | at most **20 loads per 24 hours per wallet**; a driver phone used by another wallet within the hour is refused |
+| `get_load_position` | 0.02 per call | only loads created by this wallet (another wallet's load → 403) |
+| `get_trip_stats` | 0.02 per call | same ownership rule |
+| `cancel_load` | free | zero-value signature proves ownership, no transaction |
+| `get_pricing` | free | reads the server's 402 offers, nothing signed |
+| `get_balance` | free | one on-chain read of the wallet's USDC; `PINGPOINT_RPC_URL` overrides the public RPC |
+
+A refused call (403, 404, 429, invalid input, `PaymentFailed INSUFFICIENT_BALANCE`) costs nothing: ownership, limits and balance are checked before settlement. Each offer lives 300 s and each signature has a one-time nonce; the SDK refuses offers above 1 USDC or on another asset or network before signing. Networks: `arc-testnet` today (chain 5042002, USDC `0x3600…0000`); `arc-mainnet` is reserved and refused until Circle publishes USDC on Arc mainnet. Keep the key file private (`chmod 600`) — a wallet holding just enough USDC for the day is the sensible setup.
+
 ## Getting a key
 
 1. Sign up at [pingpoint.suverse.io](https://pingpoint.suverse.io) (e-mail or Google/GitHub).
@@ -161,16 +204,20 @@ Free operations work at zero balance. Paid ones debit your prepaid balance (top 
 | Trip summary stats | $0.02 per request |
 | Cancel a load | free |
 | Update load status | not available (501) |
-| Cancel a load | free |
 | Pricing / balance | free |
+
+The same prices apply in USDC when [paying per call with a wallet](#pay-per-call-with-usdc-on-arc).
 
 ## Environment
 
 | Variable | Meaning |
 |---|---|
-| `PINGPOINT_AGENT_KEY` | **Required.** Your `sup_agent_…` key. |
-| `PINGPOINT_BASE_URL` | Optional. Defaults to `https://api.suverse.io`. |
+| `PINGPOINT_AGENT_KEY` | Your `sup_agent_…` key. **Exactly one** of this and `PINGPOINT_WALLET_KEY_FILE` is required. |
+| `PINGPOINT_WALLET_KEY_FILE` | Path to a file holding an EVM private key (`0x` + 64 hex) — pay per call with USDC on Arc instead of a key. |
+| `PINGPOINT_NETWORK` | Wallet mode: `arc-testnet` (default) or `arc-mainnet` once USDC there is published. |
+| `PINGPOINT_RPC_URL` | Wallet mode, optional: JSON-RPC URL for `get_balance`. Defaults to the public Arc testnet RPC. |
+| `PINGPOINT_BASE_URL` | Optional. Defaults to `https://api.suverse.io` with a key and `https://pingpoint.suverse.io` with a wallet. |
 
-Built on [`@suverselabs/pingpoint-sdk`](https://www.npmjs.com/package/@suverselabs/pingpoint-sdk) — same contract, one implementation. Node ≥ 18.
+Built on [`@suverselabs/pingpoint-sdk`](https://www.npmjs.com/package/@suverselabs/pingpoint-sdk) — same contract, one implementation. Node ≥ 18. Runtime deps: the MCP SDK, zod and viem (wallet signing and the balance read).
 
 Full API documentation: **https://pingpoint.suverse.io/docs**

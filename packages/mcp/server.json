@@ -1,34 +1,56 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sudzikcoin/pingpoint",
-  "description": "Live truck GPS: create loads, read position, ETA, driver state and trip stats, cancel a load.",
+  "description": "Live truck GPS: create loads, read position, ETA, driver state, trip stats. API key or USDC x402.",
   "repository": {
     "url": "https://github.com/sudzikcoin/pingpoint-freight-mcp",
     "source": "github",
     "subfolder": "packages/mcp"
   },
   "websiteUrl": "https://pingpoint.suverse.io/docs",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@suverselabs/pingpoint-mcp",
-      "version": "0.4.2",
+      "version": "0.5.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "PINGPOINT_AGENT_KEY",
-          "description": "PingPoint Agent API key (sup_agent_...), issued in the cabinet: Integrations -> Agent API",
-          "isRequired": true,
+          "description": "PingPoint Agent API key (sup_agent_...), issued in the cabinet: Integrations -> Agent API. Either this or PINGPOINT_WALLET_KEY_FILE.",
+          "isRequired": false,
           "isSecret": true,
           "format": "string"
         },
         {
+          "name": "PINGPOINT_WALLET_KEY_FILE",
+          "description": "Pay per call with USDC on Arc (x402) instead of a key: path to a file holding an EVM private key (0x + 64 hex). Either this or PINGPOINT_AGENT_KEY.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "filepath"
+        },
+        {
+          "name": "PINGPOINT_NETWORK",
+          "description": "Network for wallet mode: arc-testnet (default) or arc-mainnet once USDC on Arc mainnet is published",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "arc-testnet"
+        },
+        {
           "name": "PINGPOINT_BASE_URL",
-          "description": "Override for the PingPoint Agent API base URL (default https://api.suverse.io)",
+          "description": "Override for the PingPoint API base URL (default https://api.suverse.io with a key, https://pingpoint.suverse.io with a wallet)",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "PINGPOINT_RPC_URL",
+          "description": "Wallet mode only: JSON-RPC URL used by get_balance to read the wallet's USDC (default: the public Arc testnet RPC)",
           "isRequired": false,
           "isSecret": false,
           "format": "string"

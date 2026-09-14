@@ -2,7 +2,7 @@
 
 TypeScript SDK for **live truck GPS tracking** over the PingPoint Agent API: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and cancel a load you no longer need — from your own software or AI agent.
 
-No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes.
+No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC on Arc](#pay-per-call-with-usdc-on-arc).
 
 ```bash
 npm install @suverselabs/pingpoint-sdk
@@ -163,6 +163,41 @@ Tracking stops immediately: further driver pings are refused and the load leaves
 
 PingPoint pushes events to the webhook URL configured in the cabinet (Integrations → Webhooks); the SDK only types the event names as `WebhookEventType`: `pingpoint.load.created`, `pingpoint.load.updated`, `pingpoint.status.changed`, `pingpoint.load.completed`, `pingpoint.exception.raised`, `pingpoint.exception.resolved`. Every payload carries the load block (including `driverTracking`); the exception events add `exception: { id, type: "LATE" | "NO_SIGNAL" | "LONG_DWELL", detectedAt, resolvedAt, details }`. Details and signature verification: https://pingpoint.suverse.io/docs/webhooks
 
+## Pay per call with USDC on Arc
+
+The same operations without an account or a key: the client pays each call from a wallet, in USDC on Arc, over the [x402](https://x402.org) protocol (HTTP 402 + a signed USDC transfer authorization). No prepaid balance, no facilitator, no gas — PingPoint's relayer submits the transfer and pays the gas; you only sign.
+
+```ts
+import { PingPointAgent } from "@suverselabs/pingpoint-sdk";
+import { privateKeyToAccount } from "viem/accounts"; // any EIP-712 signer works
+
+const pp = new PingPointAgent({
+  wallet: privateKeyToAccount(process.env.WALLET_KEY as `0x${string}`),
+  network: "arc-testnet",
+});
+
+const load = await pp.createLoad({ driverPhone, pickups, deliveries }); // 0.65 USDC
+console.log(load.loadNumber, load.payment?.transaction);               // tx hash on Arc
+
+const pos = await pp.getPosition(load.loadNumber);                     // 0.02 USDC
+await pp.cancelLoad(load.loadNumber);                                  // free — zero-value signature proves ownership
+```
+
+How a paid call works: the SDK sends the request unpaid, the server answers `402` with an offer (amount, `payTo`, USDC contract, network), the SDK signs an EIP-3009 `TransferWithAuthorization` for exactly that amount and repeats the request with `X-PAYMENT`. The server verifies the signature and the wallet's USDC balance, settles the transfer on-chain, and only then runs the operation; the tx hash comes back in `payment`. A refused call (403, 404, 429, invalid input) costs nothing — ownership and limits are checked before settlement.
+
+| Operation | Price (USDC) | Notes |
+|---|---|---|
+| Create a load | 0.65 | at most **20 loads per 24 hours per wallet**; a driver phone used by another wallet within the last hour is refused (`X402_DRIVER_PHONE_BUSY`) |
+| Read load position | 0.02 per request | only loads created by this wallet (`403 X402_NOT_OWNER` otherwise) |
+| Trip summary stats | 0.02 per request | same ownership rule |
+| Cancel a load | free | zero-value authorization, no transaction |
+| Pricing | free | `getPricing()` reads the server's 402 offers, nothing signed |
+| Balance | on-chain | `getBalance()` throws `WalletModeError` — read the wallet's USDC from the chain |
+
+Limits and details: an offer is valid for `maxTimeoutSeconds` (300 s) and every signature carries a one-time nonce; the SDK refuses any offer above `maxUsdcPerCall` (default 1 USDC) or on a different asset or network, before signing. Networks: `arc-testnet` (chain 5042002, USDC `0x3600…0000`, [testnet.arcscan.app](https://testnet.arcscan.app)) today; `arc-mainnet` is reserved and throws until Circle publishes USDC on Arc mainnet. Wallet mode talks to `https://pingpoint.suverse.io` directly (override with `baseUrl`). Errors: `PaymentError` (402 after signing — `INSUFFICIENT_BALANCE`, `NONCE_USED`, `AUTHORIZATION_EXPIRED`, `SETTLEMENT_FAILED` — nothing charged unless the transaction hash is present), `RateLimitedError` (429), `ForbiddenError` (403, another wallet's load).
+
+The wallet's private key never enters the SDK: `wallet` is any object with `address` and `signTypedData({ domain, types, primaryType, message })` — a viem local account, a hardware wallet bridge, a remote signer. The SDK stays dependency-free.
+
 ## Getting a key
 
 1. Sign up at [pingpoint.suverse.io](https://pingpoint.suverse.io) (e-mail or Google/GitHub).
@@ -181,11 +216,13 @@ Free operations work at zero balance. Paid ones debit your prepaid balance (cabi
 | Cancel a load | free |
 | Pricing / balance | free |
 
+The same prices apply in USDC when paying [per call with a wallet](#pay-per-call-with-usdc-on-arc).
+
 ## Errors
 
 Every failure is a typed error (all extend `PingPointAgentError` with `.status` and the raw `.body`):
 
-`InsufficientFundsError` (402 — top up in the cabinet; carries `balanceUsd`/`priceUsd`), `MissingFieldsError` (400, `.fields` lists what's missing), `TooManyStopsError` (400 — over 2 pickups or 3 deliveries; carries `.limits` and `.received`), `InvalidDriverPhoneError`, `UnknownBrokerError` (422), `ForbiddenError` (403 — not your load), `NotFoundError` (404), `LoadAlreadyDeliveredError` (409 — cancel on a delivered load; **don't retry**, delivered is final), `BillingUnavailableError` (503 — nothing charged, retry later), `ApiError` (everything else, including the 501 `OPERATION_NOT_AVAILABLE` from `updateStatus`; `status: 0` = network failure).
+`InsufficientFundsError` (402 — top up in the cabinet; carries `balanceUsd`/`priceUsd`), `MissingFieldsError` (400, `.fields` lists what's missing), `TooManyStopsError` (400 — over 2 pickups or 3 deliveries; carries `.limits` and `.received`), `InvalidDriverPhoneError`, `UnknownBrokerError` (422), `ForbiddenError` (403 — not your load), `NotFoundError` (404), `LoadAlreadyDeliveredError` (409 — cancel on a delivered load; **don't retry**, delivered is final), `BillingUnavailableError` (503 — nothing charged, retry later), `ApiError` (everything else, including the 501 `OPERATION_NOT_AVAILABLE` from `updateStatus`; `status: 0` = network failure). Wallet mode adds `PaymentError` (402 after signing, `.code` from the x402 protocol), `RateLimitedError` (429, per-wallet limits) and `WalletModeError` (raised locally: `getBalance` with a wallet, or an offer above `maxUsdcPerCall`).
 
 Load creation answers through a gateway that wraps the body — the machine code lands in `upstreamCode` and the original body in `upstream`. The SDK unwraps both shapes, so you get the same typed error either way.
 
@@ -201,11 +238,20 @@ await pp.createLoad(input, { idempotencyKey: "order-483920" });
 
 ```ts
 new PingPointAgent({
-  apiKey: "sup_agent_…",           // required
-  baseUrl: "https://api.suverse.io", // default
+  apiKey: "sup_agent_…",           // one of apiKey / wallet is required
+  baseUrl: "https://api.suverse.io", // default with a key
   fetch: customFetch,               // optional (tests/instrumentation)
 });
+
+new PingPointAgent({
+  wallet: privateKeyToAccount(key), // EIP-712 signer: { address, signTypedData }
+  network: "arc-testnet",           // required with a wallet
+  maxUsdcPerCall: 1,                // default: refuse offers above 1 USDC
+  baseUrl: "https://pingpoint.suverse.io", // default with a wallet
+});
 ```
+
+`agent.authMode` is `"key"` or `"wallet"`; `agent.walletAddress` is the payer (null with a key).
 
 Node ≥ 18 (uses global `fetch`). Zero runtime dependencies.
 

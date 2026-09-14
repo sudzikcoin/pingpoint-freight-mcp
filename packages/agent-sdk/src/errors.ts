@@ -91,10 +91,57 @@ export class TooManyStopsError extends PingPointAgentError {
 /** 503 BILLING_UNAVAILABLE — billing backend unreachable; nothing was charged. Retry later. */
 export class BillingUnavailableError extends PingPointAgentError {}
 
+/**
+ * Wallet mode only: the x402 payment was refused after the SDK signed it.
+ * `code` is the server's protocol code — `INSUFFICIENT_BALANCE` (fund the
+ * wallet with USDC on Arc), `NONCE_USED`, `AUTHORIZATION_EXPIRED`,
+ * `INVALID_SIGNATURE`, `SETTLEMENT_FAILED`, `RPC_UNAVAILABLE`, … A settle
+ * failure means the transfer did not happen and nothing was charged.
+ * `PAYMENT_NETWORK_MISMATCH` is raised locally when the server offers no
+ * payment option on the wallet's network.
+ */
+export class PaymentError extends PingPointAgentError {
+  readonly code: string;
+  /** The server's offer (price, payTo, network) that was being paid. */
+  readonly offer?: unknown;
+  constructor(message: string, status: number, body: any, code?: string) {
+    super(message, status, body);
+    this.code = code ?? (typeof body?.code === "string" ? body.code : "PAYMENT_FAILED");
+    const accepts = Array.isArray(body?.accepts) ? body.accepts : undefined;
+    if (accepts?.length) this.offer = accepts[0];
+  }
+}
+
+/**
+ * 429 — a per-wallet limit of the x402 door: `X402_DAILY_LIMIT` (20 loads
+ * created per 24 hours per wallet) or `X402_DRIVER_PHONE_BUSY` (this driver
+ * phone was used by another wallet within the hour). Nothing was charged.
+ */
+export class RateLimitedError extends PingPointAgentError {
+  readonly code?: string;
+  readonly limit?: number;
+  constructor(message: string, status: number, body: any) {
+    super(message, status, body);
+    if (typeof body?.code === "string") this.code = body.code;
+    if (typeof body?.limit === "number") this.limit = body.limit;
+  }
+}
+
+/**
+ * Thrown locally (status 0) when a method has no meaning for the current
+ * auth mode — e.g. `getBalance` with a wallet (the balance lives on-chain) or
+ * a price cap in `maxUsdcPerCall` that the 402 offer exceeds.
+ */
+export class WalletModeError extends PingPointAgentError {
+  constructor(message: string) {
+    super(message, 0, null);
+  }
+}
+
 /** Any other non-2xx answer. */
 export class ApiError extends PingPointAgentError {}
 
-export function mapError(status: number, body: any): PingPointAgentError {
+export function mapError(status: number, body: any, opts: { wallet?: boolean } = {}): PingPointAgentError {
   const message =
     (typeof body?.error === "string" && body.error) ||
     (typeof body?.message === "string" && body.message) ||
@@ -110,8 +157,14 @@ export function mapError(status: number, body: any): PingPointAgentError {
     (typeof inner?.code === "string" && inner.code) ||
     undefined;
 
+  if (status === 402 && (opts.wallet || body?.x402Version !== undefined)) {
+    return new PaymentError(message, status, body, code);
+  }
   if (status === 402 || code === "INSUFFICIENT_FUNDS") {
     return new InsufficientFundsError(message, status, body);
+  }
+  if (status === 429) {
+    return new RateLimitedError(message, status, body);
   }
   if (code === "UNKNOWN_BROKER") {
     return new UnknownBrokerError(message, status, inner);
