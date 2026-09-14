@@ -1,7 +1,7 @@
 {
   "name": "@suverselabs/pingpoint-sdk",
   "version": "0.5.0",
-  "description": "TypeScript SDK for PingPoint freight tracking: create a load, the driver joins from an SMS link, then read live truck GPS, stop timeline, ETA and post-trip stats, or cancel the load. Typed errors, zero deps, prepaid per call or USDC on Arc (x402).",
+  "description": "TypeScript SDK for PingPoint freight tracking: create a load, the driver joins from an SMS link, then read live truck GPS, stop timeline, ETA and post-trip stats, or cancel the load. Typed errors, zero deps, prepaid per call or USDC on Arc, Base or Solana (x402).",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -60,7 +60,10 @@
     "access": "public"
   },
   "devDependencies": {
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0",
     "tsup": "^8.3.5",
+    "tweetnacl": "^1.0.3",
     "typescript": "^5.6.3",
     "vitest": "^2.1.8"
   }

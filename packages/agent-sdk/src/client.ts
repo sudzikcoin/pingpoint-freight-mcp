@@ -11,16 +11,19 @@ import type {
   UpdateStatusResult,
 } from "./types.js";
 import {
-  buildPaymentHeader,
   formatUsdc,
   parseUsdc,
   receiptFromHeader,
   resolveNetwork,
   selectOffer,
   type PaymentRequirements,
+  buildPaymentHeaderFor,
+  isEvmSigner,
+  isSolanaSigner,
+  signerAddress,
+  type X402AnySigner,
   type X402Network,
   type X402NetworkKey,
-  type X402Signer,
 } from "./x402.js";
 
 interface CommonOptions {
@@ -45,20 +48,31 @@ export interface PingPointAgentKeyOptions extends CommonOptions {
 
 /**
  * Auth with a wallet (x402): no account, no key — every paid call is settled
- * in USDC on Arc from the wallet, per call. See README, "Pay per call with
- * USDC on Arc".
+ * in USDC from the wallet, per call, on the chosen network. See README,
+ * "Pay per call with USDC".
  */
 export interface PingPointAgentWalletOptions extends CommonOptions {
   apiKey?: undefined;
-  /** EIP-712 signer for the paying wallet; a viem `privateKeyToAccount(key)` works as-is. */
-  wallet: X402Signer;
-  /** Network to pay on. `arc-testnet` today; `arc-mainnet` once Circle publishes USDC there. */
+  /**
+   * The paying wallet. EVM networks (`arc-testnet`, `base-mainnet`): an
+   * EIP-712 signer — a viem `privateKeyToAccount(key)` works as-is.
+   * `solana-mainnet`: `{ publicKey, signTransaction }` — see README for the
+   * `@solana/web3.js` Keypair adapter.
+   */
+  wallet: X402AnySigner;
+  /** Network to pay on: `arc-testnet`, `base-mainnet` or `solana-mainnet` (`arc-mainnet` once Circle publishes USDC there). */
   network: X402NetworkKey;
   /**
    * Safety cap: refuse (with `WalletModeError`, before signing) any 402 offer
    * above this many USDC. Defaults to 1 — above every current price.
    */
   maxUsdcPerCall?: number;
+  /**
+   * Solana only: JSON-RPC endpoint for the two reads the SDK needs to build a
+   * transaction (recent blockhash, treasury token account). Defaults to the
+   * public mainnet endpoint, which rate-limits — pass your provider's URL.
+   */
+  solanaRpcUrl?: string;
 }
 
 export type PingPointAgentOptions = PingPointAgentKeyOptions | PingPointAgentWalletOptions;
@@ -67,7 +81,7 @@ const DEFAULT_BASE_URL = "https://api.suverse.io";
 const DEFAULT_WALLET_BASE_URL = "https://pingpoint.suverse.io";
 const DEFAULT_MAX_USDC_PER_CALL = 1;
 
-type WalletAuth = { signer: X402Signer; network: X402Network; maxPerCall: bigint };
+type WalletAuth = { signer: X402AnySigner; network: X402Network; maxPerCall: bigint; rpcUrl?: string };
 
 /**
  * Typed client for the PingPoint Agent API (`https://api.suverse.io/v1/agent/*`).
@@ -78,8 +92,9 @@ type WalletAuth = { signer: X402Signer; network: X402Network; maxPerCall: bigint
  *   broker's prepaid balance: $0.65 per load created, $0.02 per position or
  *   trip-stats read — everything else is free.
  * - `wallet` + `network` — x402: the same operations paid per call in USDC
- *   on Arc, straight from the wallet (0.65 / 0.02 / 0.02 USDC; cancel free).
- *   No account, no key; a wallet only ever sees the loads it created.
+ *   on Arc testnet, Base or Solana, straight from the wallet (0.65 / 0.02 /
+ *   0.02 USDC; cancel free). No account, no key; a wallet only ever sees the
+ *   loads it created.
  *
  * Every non-2xx answer throws a typed subclass of `PingPointAgentError` with
  * `.status` and the raw `.body`; nothing is retried automatically.
@@ -101,14 +116,17 @@ export class PingPointAgent {
     }
     if (hasWallet) {
       const w = options as PingPointAgentWalletOptions;
-      if (!/^0x[0-9a-fA-F]{40}$/.test(String(w.wallet.address)) || typeof w.wallet.signTypedData !== "function") {
-        throw new Error("PingPointAgent: wallet must expose `address` (0x…) and `signTypedData()` — a viem local account works as-is");
-      }
-      if (!w.network) throw new Error("PingPointAgent: network is required with a wallet (e.g. \"arc-testnet\")");
+      if (!w.network) throw new Error("PingPointAgent: network is required with a wallet (\"arc-testnet\", \"base-mainnet\" or \"solana-mainnet\")");
       const network = resolveNetwork(w.network);
+      if (network.vm === "evm" && !isEvmSigner(w.wallet)) {
+        throw new Error(`PingPointAgent: ${network.key} needs an EVM wallet exposing \`address\` (0x…) and \`signTypedData()\` — a viem local account works as-is`);
+      }
+      if (network.vm === "svm" && !isSolanaSigner(w.wallet)) {
+        throw new Error(`PingPointAgent: ${network.key} needs a Solana wallet exposing \`publicKey\` (base58) and \`signTransaction()\` — see README for the Keypair adapter`);
+      }
       const cap = w.maxUsdcPerCall ?? DEFAULT_MAX_USDC_PER_CALL;
       if (!(typeof cap === "number" && Number.isFinite(cap) && cap >= 0)) throw new Error("PingPointAgent: maxUsdcPerCall must be a non-negative number");
-      this.wallet = { signer: w.wallet, network, maxPerCall: parseUsdc(cap, network.decimals) };
+      this.wallet = { signer: w.wallet, network, maxPerCall: parseUsdc(cap, network.decimals), rpcUrl: w.solanaRpcUrl };
       this.apiKey = null;
     } else {
       this.apiKey = (options as PingPointAgentKeyOptions).apiKey;
@@ -126,9 +144,9 @@ export class PingPointAgent {
     return this.wallet ? "wallet" : "key";
   }
 
-  /** Paying wallet address in wallet mode; null with an API key. */
-  get walletAddress(): `0x${string}` | null {
-    return this.wallet?.signer.address ?? null;
+  /** Paying wallet address in wallet mode (0x… on EVM, base58 on Solana); null with an API key. */
+  get walletAddress(): string | null {
+    return this.wallet ? signerAddress(this.wallet.signer) : null;
   }
 
   /**
@@ -288,7 +306,7 @@ export class PingPointAgent {
   async getBalance(): Promise<Balance> {
     if (this.wallet) {
       throw new WalletModeError(
-        `getBalance is not available with a wallet: the balance is the USDC held by ${this.wallet.signer.address} on ${this.wallet.network.key} — read it on-chain`,
+        `getBalance is not available with a wallet: the balance is the USDC held by ${signerAddress(this.wallet.signer)} on ${this.wallet.network.key} — read it on-chain`,
       );
     }
     return this.request<Balance>("GET", "/v1/agent/balance");
@@ -346,7 +364,7 @@ export class PingPointAgent {
         `PingPointAgent: the server asks ${formatUsdc(amount, this.wallet.network.decimals)} USDC for ${method} ${path}, above maxUsdcPerCall=${formatUsdc(this.wallet.maxPerCall, this.wallet.network.decimals)} — not signed`,
       );
     }
-    const xPayment = await buildPaymentHeader(this.wallet.signer, offer, this.wallet.network);
+    const xPayment = await buildPaymentHeaderFor(this.wallet.signer, offer, this.wallet.network, { rpcUrl: this.wallet.rpcUrl, fetch: this.fetchImpl as any });
     const paid = await this.send(method, path, { ...options, xPayment });
     if (!paid.ok) throw mapError(paid.status, paid.body, { wallet: true });
     const receipt = receiptFromHeader(paid.paymentResponse, offer, this.wallet.network);

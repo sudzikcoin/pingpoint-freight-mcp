@@ -2,7 +2,7 @@
 
 TypeScript SDK for **live truck GPS tracking** over the PingPoint Agent API: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and cancel a load you no longer need — from your own software or AI agent.
 
-No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC on Arc](#pay-per-call-with-usdc-on-arc).
+No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC](#pay-per-call-with-usdc) from a wallet on Arc testnet, Base or Solana.
 
 ```bash
 npm install @suverselabs/pingpoint-sdk
@@ -163,40 +163,75 @@ Tracking stops immediately: further driver pings are refused and the load leaves
 
 PingPoint pushes events to the webhook URL configured in the cabinet (Integrations → Webhooks); the SDK only types the event names as `WebhookEventType`: `pingpoint.load.created`, `pingpoint.load.updated`, `pingpoint.status.changed`, `pingpoint.load.completed`, `pingpoint.exception.raised`, `pingpoint.exception.resolved`. Every payload carries the load block (including `driverTracking`); the exception events add `exception: { id, type: "LATE" | "NO_SIGNAL" | "LONG_DWELL", detectedAt, resolvedAt, details }`. Details and signature verification: https://pingpoint.suverse.io/docs/webhooks
 
-## Pay per call with USDC on Arc
+## Pay per call with USDC
 
-The same operations without an account or a key: the client pays each call from a wallet, in USDC on Arc, over the [x402](https://x402.org) protocol (HTTP 402 + a signed USDC transfer authorization). No prepaid balance, no facilitator, no gas — PingPoint's relayer submits the transfer and pays the gas; you only sign.
+The same operations without an account or a key: the client pays each call from a wallet, in USDC, over the [x402](https://x402.org) protocol (HTTP 402 + a signed USDC transfer). No prepaid balance, no facilitator, no gas — PingPoint's relayer submits the transfer and pays the gas; you only sign. Three networks:
+
+| `network` | Chain | USDC | Wallet the SDK needs | Explorer |
+|---|---|---|---|---|
+| `arc-testnet` | Arc testnet (5042002) | `0x3600…0000` | EVM: `{ address, signTypedData }` | testnet.arcscan.app |
+| `base-mainnet` | Base (8453) | `0x8335…2913` (Circle, domain "USD Coin"/2) | EVM: `{ address, signTypedData }` | basescan.org |
+| `solana-mainnet` | Solana mainnet | mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | Solana: `{ publicKey, signTransaction }` | solscan.io |
+
+`arc-mainnet` is reserved and throws until Circle publishes USDC on Arc mainnet.
+
+**EVM (Arc, Base)** — any EIP-712 signer; a viem local account fits as-is:
 
 ```ts
 import { PingPointAgent } from "@suverselabs/pingpoint-sdk";
-import { privateKeyToAccount } from "viem/accounts"; // any EIP-712 signer works
+import { privateKeyToAccount } from "viem/accounts";
 
 const pp = new PingPointAgent({
   wallet: privateKeyToAccount(process.env.WALLET_KEY as `0x${string}`),
-  network: "arc-testnet",
+  network: "base-mainnet", // or "arc-testnet"
 });
 
 const load = await pp.createLoad({ driverPhone, pickups, deliveries }); // 0.65 USDC
-console.log(load.loadNumber, load.payment?.transaction);               // tx hash on Arc
+console.log(load.loadNumber, load.payment?.explorerUrl);               // basescan link
 
 const pos = await pp.getPosition(load.loadNumber);                     // 0.02 USDC
 await pp.cancelLoad(load.loadNumber);                                  // free — zero-value signature proves ownership
 ```
 
-How a paid call works: the SDK sends the request unpaid, the server answers `402` with an offer (amount, `payTo`, USDC contract, network), the SDK signs an EIP-3009 `TransferWithAuthorization` for exactly that amount and repeats the request with `X-PAYMENT`. The server verifies the signature and the wallet's USDC balance, settles the transfer on-chain, and only then runs the operation; the tx hash comes back in `payment`. A refused call (403, 404, 429, invalid input) costs nothing — ownership and limits are checked before settlement.
+**Solana** — the wallet is an object with the base58 `publicKey` and `signTransaction(bytes)`: it receives the serialized, partially-unsigned transaction and returns it serialized with the wallet's signature added. Over a `@solana/web3.js` `Keypair`:
+
+```ts
+import { PingPointAgent, type X402SolanaSigner } from "@suverselabs/pingpoint-sdk";
+import { Keypair, VersionedTransaction } from "@solana/web3.js";
+
+const kp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env.SOLANA_KEY_JSON!)));
+const wallet: X402SolanaSigner = {
+  publicKey: kp.publicKey.toBase58(),
+  async signTransaction(bytes) {
+    const tx = VersionedTransaction.deserialize(bytes);
+    tx.sign([kp]);
+    return tx.serialize();
+  },
+};
+
+const pp = new PingPointAgent({
+  wallet,
+  network: "solana-mainnet",
+  solanaRpcUrl: "https://<your-provider>", // optional; the public endpoint rate-limits
+});
+```
+
+A wallet-adapter wallet works the same way (`signTransaction` deserializes, signs, serializes). The SDK builds the transaction itself: fee payer = PingPoint's relayer (from the offer's `extra.feePayer`), compute-budget limit and price, one SPL `TransferChecked` of exactly the quoted USDC from your associated token account to the treasury's, and a Memo nonce — then it signs as the payer only. You never pay SOL: the relayer is the fee payer. The SDK makes two JSON-RPC reads per paid call (`getLatestBlockhash`, `getAccountInfo` of the treasury token account) and nothing else; the ATA derivation and wire format are implemented in-package, so the SDK stays dependency-free.
+
+How a paid call works: the SDK sends the request unpaid, the server answers `402` with one offer per network it accepts (amount, `payTo`, asset, network, and the EIP-712 domain or fee payer); the SDK picks the offer for its network, cross-checks the asset against the table above, signs and repeats the request with `X-PAYMENT`. The server verifies (signature, balance, on Solana also a simulation), settles on-chain, and only then runs the operation; the transaction hash or signature comes back in `payment`. A refused call (403, 404, 429, invalid input) costs nothing — ownership and limits are checked before settlement.
 
 | Operation | Price (USDC) | Notes |
 |---|---|---|
-| Create a load | 0.65 | at most **20 loads per 24 hours per wallet**; a driver phone used by another wallet within the last hour is refused (`X402_DRIVER_PHONE_BUSY`) |
+| Create a load | 0.65 | per wallet and network: **2 loads per 24 hours on a testnet, 20 on a mainnet**; a driver phone used by another wallet within the last hour is refused (`X402_DRIVER_PHONE_BUSY`) |
 | Read load position | 0.02 per request | only loads created by this wallet (`403 X402_NOT_OWNER` otherwise) |
 | Trip summary stats | 0.02 per request | same ownership rule |
-| Cancel a load | free | zero-value authorization, no transaction |
+| Cancel a load | free | zero-value signature, no transaction |
 | Pricing | free | `getPricing()` reads the server's 402 offers, nothing signed |
 | Balance | on-chain | `getBalance()` throws `WalletModeError` — read the wallet's USDC from the chain |
 
-Limits and details: an offer is valid for `maxTimeoutSeconds` (300 s) and every signature carries a one-time nonce; the SDK refuses any offer above `maxUsdcPerCall` (default 1 USDC) or on a different asset or network, before signing. Networks: `arc-testnet` (chain 5042002, USDC `0x3600…0000`, [testnet.arcscan.app](https://testnet.arcscan.app)) today; `arc-mainnet` is reserved and throws until Circle publishes USDC on Arc mainnet. Wallet mode talks to `https://pingpoint.suverse.io` directly (override with `baseUrl`). Errors: `PaymentError` (402 after signing — `INSUFFICIENT_BALANCE`, `NONCE_USED`, `AUTHORIZATION_EXPIRED`, `SETTLEMENT_FAILED` — nothing charged unless the transaction hash is present), `RateLimitedError` (429), `ForbiddenError` (403, another wallet's load).
+Limits and details: an EVM offer is valid for `maxTimeoutSeconds` (300 s) and every signature carries a one-time nonce; a Solana transaction lives as long as its blockhash (about a minute) and its payer signature is the nonce. The SDK refuses any offer above `maxUsdcPerCall` (default 1 USDC), on a different asset or network, or (Solana) without a valid `extra.feePayer` — before signing. Wallet mode talks to `https://pingpoint.suverse.io` directly (override with `baseUrl`). Errors: `PaymentError` (402 after signing — `INSUFFICIENT_BALANCE`, `NONCE_USED`, `AUTHORIZATION_EXPIRED`, `SETTLEMENT_FAILED`, on Solana also `WRONG_FEE_PAYER`, `INVALID_TRANSACTION`, `SIMULATION_FAILED` — nothing charged unless the transaction is present), `RateLimitedError` (429), `ForbiddenError` (403, another wallet's load), `BillingUnavailableError` (503 `X402_RELAYER_LOW_GAS` — the relayer is out of gas on that network, nothing charged, retry later).
 
-The wallet's private key never enters the SDK: `wallet` is any object with `address` and `signTypedData({ domain, types, primaryType, message })` — a viem local account, a hardware wallet bridge, a remote signer. The SDK stays dependency-free.
+The wallet's private key never enters the SDK: `wallet` is any object with `address` + `signTypedData(…)` (EVM) or `publicKey` + `signTransaction(bytes)` (Solana) — a local account, a hardware wallet bridge, a remote signer.
 
 ## Getting a key
 
@@ -216,7 +251,7 @@ Free operations work at zero balance. Paid ones debit your prepaid balance (cabi
 | Cancel a load | free |
 | Pricing / balance | free |
 
-The same prices apply in USDC when paying [per call with a wallet](#pay-per-call-with-usdc-on-arc).
+The same prices apply in USDC when paying [per call with a wallet](#pay-per-call-with-usdc).
 
 ## Errors
 
@@ -244,14 +279,15 @@ new PingPointAgent({
 });
 
 new PingPointAgent({
-  wallet: privateKeyToAccount(key), // EIP-712 signer: { address, signTypedData }
-  network: "arc-testnet",           // required with a wallet
+  wallet: privateKeyToAccount(key), // EVM: { address, signTypedData }; Solana: { publicKey, signTransaction }
+  network: "arc-testnet",           // required with a wallet: arc-testnet | base-mainnet | solana-mainnet
   maxUsdcPerCall: 1,                // default: refuse offers above 1 USDC
+  solanaRpcUrl: "https://…",        // Solana only, optional (default: public mainnet RPC)
   baseUrl: "https://pingpoint.suverse.io", // default with a wallet
 });
 ```
 
-`agent.authMode` is `"key"` or `"wallet"`; `agent.walletAddress` is the payer (null with a key).
+`agent.authMode` is `"key"` or `"wallet"`; `agent.walletAddress` is the payer — `0x…` on EVM, base58 on Solana (null with a key).
 
 Node ≥ 18 (uses global `fetch`). Zero runtime dependencies.
 

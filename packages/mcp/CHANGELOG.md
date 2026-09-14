@@ -2,13 +2,13 @@
 
 ## 0.5.0 — 2026-09-14
 
-Wallet mode: pay per call with USDC on Arc (x402) instead of holding an API key.
+Wallet mode: pay per call with USDC (x402) instead of holding an API key — on Arc testnet, Base or Solana.
 
-- **Added** `PINGPOINT_WALLET_KEY_FILE` — path to a file with an EVM private key (`0x` + 64 hex). With it the server pays every call from that wallet: 0.65 USDC per load, 0.02 USDC per position or trip-stats read, cancel free. `PINGPOINT_NETWORK` picks the chain (`arc-testnet`, the default; `arc-mainnet` once USDC there is published). Exactly one of `PINGPOINT_AGENT_KEY` / `PINGPOINT_WALLET_KEY_FILE` must be set; the server refuses to start with both or neither and explains why.
+- **Added** `PINGPOINT_WALLET_KEY_FILE` — path to a file with the paying wallet's key. With it the server pays every call from that wallet: 0.65 USDC per load, 0.02 USDC per position or trip-stats read, cancel free. `PINGPOINT_NETWORK` picks the chain: `arc-testnet` (default) and `base-mainnet` take an EVM private key (`0x` + 64 hex); `solana-mainnet` takes a Solana secret key (the 64-byte JSON array from `solana-keygen`, or base58) and signs partially-signed transactions whose fee payer is PingPoint's relayer — the wallet needs no SOL. `arc-mainnet` is refused until USDC there is published. Exactly one of `PINGPOINT_AGENT_KEY` / `PINGPOINT_WALLET_KEY_FILE` must be set; the server refuses to start with both, neither, an unknown network, or a key of the wrong kind for the network, and explains why.
 - **Changed** tool descriptions quote the price in the active currency ($ with a key, USDC with a wallet) and, in wallet mode, mention the per-wallet limits and that only the wallet's own loads are readable. Paid results carry `payment` (tx hash, explorer link).
-- **Changed** `get_balance` in wallet mode reads the wallet's USDC on-chain (one `balanceOf` call; `PINGPOINT_RPC_URL` overrides the public RPC) and returns the address to fund plus `loadsAffordable`. `get_pricing` in wallet mode reports the server's USDC offers.
+- **Changed** `get_balance` in wallet mode reads the wallet's USDC on-chain (ERC-20 `balanceOf` on Arc/Base, `getTokenAccountBalance` of the associated token account on Solana; `PINGPOINT_RPC_URL` overrides the public RPC, which rate-limits) and returns the address to fund plus `loadsAffordable`. `get_pricing` in wallet mode reports the server's USDC offers.
 - **Added** model-facing errors `PaymentFailed (<code>)` with a funding hint naming the wallet, `RateLimited (X402_DAILY_LIMIT | X402_DRIVER_PHONE_BUSY)`, `NotAvailableInWalletMode`.
-- **Added** dependency `viem` (key file → signer, balance read). Registry manifest lists the new variables.
+- **Added** dependencies `viem` (EVM key file → signer, balance read) and `@solana/web3.js` (Solana keypair → signer). Registry manifest lists the new variables.
 - API key mode behaves exactly as 0.4.2.
 
 ## 0.4.2 — 2026-09-06

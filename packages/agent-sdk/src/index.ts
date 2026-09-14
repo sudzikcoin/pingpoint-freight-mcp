@@ -16,16 +16,21 @@ export {
   WalletModeError,
   ApiError,
 } from "./errors.js";
-export { X402_NETWORKS, formatUsdc, parseUsdc } from "./x402.js";
+export { X402_NETWORKS, formatUsdc, parseUsdc, isEvmSigner, isSolanaSigner } from "./x402.js";
 export type {
   X402NetworkKey,
   X402Network,
+  X402EvmNetwork,
+  X402SvmNetwork,
   X402Signer,
+  X402SolanaSigner,
+  X402AnySigner,
   X402Receipt,
   PaymentRequirements,
   TypedDataDomain,
   TransferAuthorizationMessage,
 } from "./x402.js";
+export { base58Encode, base58Decode, associatedTokenAddress, splitTransaction } from "./x402-solana.js";
 export type {
   StopInput,
   CreateLoadInput,

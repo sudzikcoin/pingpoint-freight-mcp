@@ -28,14 +28,14 @@
         },
         {
           "name": "PINGPOINT_WALLET_KEY_FILE",
-          "description": "Pay per call with USDC on Arc (x402) instead of a key: path to a file holding an EVM private key (0x + 64 hex). Either this or PINGPOINT_AGENT_KEY.",
+          "description": "Pay per call with USDC (x402) instead of a key: path to a file holding the wallet key - EVM private key (0x + 64 hex) for arc-testnet/base-mainnet, solana-keygen JSON or base58 secret for solana-mainnet. Either this or PINGPOINT_AGENT_KEY.",
           "isRequired": false,
           "isSecret": true,
           "format": "filepath"
         },
         {
           "name": "PINGPOINT_NETWORK",
-          "description": "Network for wallet mode: arc-testnet (default) or arc-mainnet once USDC on Arc mainnet is published",
+          "description": "Network for wallet mode: arc-testnet (default), base-mainnet or solana-mainnet (arc-mainnet once USDC on Arc mainnet is published)",
           "isRequired": false,
           "isSecret": false,
           "format": "string",
@@ -50,7 +50,7 @@
         },
         {
           "name": "PINGPOINT_RPC_URL",
-          "description": "Wallet mode only: JSON-RPC URL used by get_balance to read the wallet's USDC (default: the public Arc testnet RPC)",
+          "description": "Wallet mode only: JSON-RPC URL of the chosen chain for get_balance and, on Solana, the blockhash read each payment needs (default: the public RPC, which rate-limits)",
           "isRequired": false,
           "isSecret": false,
           "format": "string"

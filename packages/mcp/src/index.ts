@@ -9,11 +9,18 @@
  * Two ways to authenticate, exactly one of them:
  *   PINGPOINT_AGENT_KEY       — sup_agent_… key; paid calls debit the broker's
  *                               prepaid USD balance (cabinet → Billing).
- *   PINGPOINT_WALLET_KEY_FILE — path to a file holding an EVM private key
- *                               (0x + 64 hex); paid calls are settled per
- *                               call in USDC on Arc via x402, no account
- *                               needed. PINGPOINT_NETWORK picks the chain
- *                               (arc-testnet today).
+ *   PINGPOINT_WALLET_KEY_FILE — path to a file holding the paying wallet's
+ *                               private key; paid calls are settled per call
+ *                               in USDC via x402, no account needed.
+ *                               PINGPOINT_NETWORK picks the chain:
+ *                               arc-testnet (default) / base-mainnet — the
+ *                               file holds an EVM key (0x + 64 hex);
+ *                               solana-mainnet — the file holds a Solana
+ *                               secret key (64-byte JSON array as written by
+ *                               solana-keygen, or base58).
+ *   PINGPOINT_RPC_URL         — optional JSON-RPC endpoint for that chain
+ *                               (get_balance; on Solana also the blockhash
+ *                               read needed to build a payment).
  */
 import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -21,7 +28,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { createPublicClient, formatUnits, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { arcTestnet } from "viem/chains";
+import { arcTestnet, base } from "viem/chains";
+import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
   PingPointAgent,
   PingPointAgentError,
@@ -32,7 +40,12 @@ import {
   RateLimitedError,
   WalletModeError,
   X402_NETWORKS,
+  associatedTokenAddress,
+  base58Decode,
+  base58Encode,
+  type X402AnySigner,
   type X402NetworkKey,
+  type X402SolanaSigner,
 } from "@suverselabs/pingpoint-sdk";
 
 const apiKey = process.env.PINGPOINT_AGENT_KEY;
@@ -48,14 +61,42 @@ if (!apiKey && !walletKeyFile) {
   console.error(
     "pingpoint-mcp: no credentials.\n" +
       "Either PINGPOINT_AGENT_KEY — get your sup_agent_… key from the PingPoint cabinet (Integrations → Agent API) —\n" +
-      "or PINGPOINT_WALLET_KEY_FILE — a file with an EVM private key (0x + 64 hex) holding USDC on Arc, to pay per call (x402).\n" +
+      "or PINGPOINT_WALLET_KEY_FILE — a file with the paying wallet's private key (EVM: 0x + 64 hex for arc-testnet / base-mainnet; Solana: solana-keygen JSON or base58 for solana-mainnet), to pay per call in USDC (x402).\n" +
       "Put it in the env of this MCP server's config entry.",
   );
   process.exit(1);
 }
 
+/** Solana secret key file → Keypair: solana-keygen JSON array (64 bytes) or base58. */
+function solanaKeypairFromFile(raw: string): Keypair {
+  let bytes: Uint8Array;
+  if (raw.startsWith("[")) {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr) || !arr.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) throw new Error("JSON array must hold bytes 0..255");
+    bytes = Uint8Array.from(arr as number[]);
+  } else {
+    bytes = base58Decode(raw);
+  }
+  if (bytes.length !== 64) throw new Error(`secret key must be 64 bytes, got ${bytes.length}`);
+  return Keypair.fromSecretKey(bytes);
+}
+
+/** The SDK's Solana signer contract over a local Keypair. */
+function keypairSigner(kp: Keypair): X402SolanaSigner {
+  return {
+    publicKey: kp.publicKey.toBase58(),
+    async signTransaction(bytes) {
+      const tx = VersionedTransaction.deserialize(bytes);
+      tx.sign([kp]);
+      return tx.serialize();
+    },
+  };
+}
+
 let agent: PingPointAgent;
-let wallet: ReturnType<typeof privateKeyToAccount> | null = null;
+let wallet: X402AnySigner | null = null;
+let walletAddress = "";
+const networkEntry = (X402_NETWORKS as Record<string, (typeof X402_NETWORKS)[X402NetworkKey] | undefined>)[networkKey];
 if (walletKeyFile) {
   let key = "";
   try {
@@ -64,13 +105,30 @@ if (walletKeyFile) {
     console.error(`pingpoint-mcp: cannot read PINGPOINT_WALLET_KEY_FILE (${walletKeyFile}): ${(err as Error).message}`);
     process.exit(1);
   }
-  if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
-    console.error("pingpoint-mcp: PINGPOINT_WALLET_KEY_FILE must contain one EVM private key: 0x followed by 64 hex characters.");
+  if (!networkEntry) {
+    console.error(`pingpoint-mcp: unknown PINGPOINT_NETWORK "${networkKey}" — use one of ${Object.keys(X402_NETWORKS).join(", ")}.`);
     process.exit(1);
   }
+  if (networkEntry.vm === "svm") {
+    try {
+      const kp = solanaKeypairFromFile(key);
+      wallet = keypairSigner(kp);
+      walletAddress = kp.publicKey.toBase58();
+    } catch (err) {
+      console.error(`pingpoint-mcp: PINGPOINT_WALLET_KEY_FILE must contain one Solana secret key for ${networkKey} (solana-keygen JSON array of 64 bytes, or base58): ${(err as Error).message}`);
+      process.exit(1);
+    }
+  } else {
+    if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
+      console.error(`pingpoint-mcp: PINGPOINT_WALLET_KEY_FILE must contain one EVM private key for ${networkKey}: 0x followed by 64 hex characters.`);
+      process.exit(1);
+    }
+    const account = privateKeyToAccount(key as `0x${string}`);
+    wallet = account;
+    walletAddress = account.address;
+  }
   try {
-    wallet = privateKeyToAccount(key as `0x${string}`);
-    agent = new PingPointAgent({ wallet, network: networkKey, baseUrl });
+    agent = new PingPointAgent({ wallet, network: networkKey, baseUrl, solanaRpcUrl: process.env.PINGPOINT_RPC_URL || undefined });
   } catch (err) {
     console.error(`pingpoint-mcp: ${(err as Error).message}`);
     process.exit(1);
@@ -79,7 +137,7 @@ if (walletKeyFile) {
   agent = new PingPointAgent({ apiKey: apiKey!, baseUrl });
 }
 const walletMode = wallet !== null;
-const network = walletMode ? X402_NETWORKS[networkKey] : null;
+const network = walletMode ? networkEntry! : null;
 
 // Wording of prices in tool descriptions depends on who pays.
 const COST = walletMode
@@ -166,7 +224,7 @@ function fail(err: unknown) {
   if (err instanceof PaymentError) {
     const hint =
       err.code === "INSUFFICIENT_BALANCE"
-        ? ` Fund the wallet ${wallet?.address ?? ""} with USDC on ${networkKey} and try again.`
+        ? ` Fund the wallet ${walletAddress} with USDC on ${networkKey} and try again.`
         : err.code === "PAYMENT_NETWORK_MISMATCH"
           ? " The server does not accept payment on this network — check PINGPOINT_NETWORK."
           : err.code === "SETTLEMENT_FAILED" || err.code === "RPC_UNAVAILABLE"
@@ -373,16 +431,44 @@ const ERC20_BALANCE_OF = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "account", type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
 
+const EVM_CHAINS = { "arc-testnet": arcTestnet, "base-mainnet": base } as const;
+
+/** Solana: USDC held in the wallet's associated token account (0 when it does not exist yet). */
+async function solanaUsdcBalance(rpcUrl: string, owner: string, mint: string, decimals: number): Promise<bigint> {
+  const ata = base58Encode(await associatedTokenAddress(base58Decode(owner), base58Decode(mint)));
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTokenAccountBalance", params: [ata, { commitment: "confirmed" }] }),
+  });
+  const json: any = await res.json();
+  if (json?.error) {
+    // "could not find account" = no token account yet = 0 USDC.
+    if (/could not find account|Invalid param/i.test(String(json.error.message))) return 0n;
+    throw new Error(json.error.message ?? JSON.stringify(json.error));
+  }
+  const amount = json?.result?.value?.amount;
+  if (typeof amount !== "string") throw new Error("unexpected getTokenAccountBalance reply");
+  if (json.result.value.decimals !== decimals) throw new Error(`token account has ${json.result.value.decimals} decimals, expected ${decimals}`);
+  return BigInt(amount);
+}
+
 async function walletBalance() {
   if (!wallet || !network) throw new WalletModeError("no wallet configured");
-  const rpcUrl = process.env.PINGPOINT_RPC_URL || arcTestnet.rpcUrls.default.http[0];
-  const client = createPublicClient({ chain: arcTestnet, transport: http(rpcUrl) });
-  const raw = (await client.readContract({ address: network.usdc, abi: ERC20_BALANCE_OF, functionName: "balanceOf", args: [wallet.address] })) as bigint;
+  let raw: bigint;
+  if (network.vm === "svm") {
+    raw = await solanaUsdcBalance(process.env.PINGPOINT_RPC_URL || network.rpcUrl, walletAddress, network.usdc, network.decimals);
+  } else {
+    const chain = EVM_CHAINS[network.key as keyof typeof EVM_CHAINS] ?? arcTestnet;
+    const rpcUrl = process.env.PINGPOINT_RPC_URL || chain.rpcUrls.default.http[0];
+    const client = createPublicClient({ chain, transport: http(rpcUrl) });
+    raw = (await client.readContract({ address: network.usdc, abi: ERC20_BALANCE_OF, functionName: "balanceOf", args: [walletAddress as `0x${string}`] })) as bigint;
+  }
   const balanceUsdc = Number(formatUnits(raw, network.decimals));
   return {
     currency: "USDC" as const,
     network: network.key,
-    address: wallet.address,
+    address: walletAddress,
     balanceUsdc,
     loadsAffordable: Math.floor(balanceUsdc / 0.65),
   };
@@ -416,6 +502,6 @@ const transport = new StdioServerTransport();
 await server.connect(transport);
 console.error(
   walletMode
-    ? `pingpoint-mcp: connected over stdio — wallet mode, payer ${wallet!.address} on ${networkKey} (x402)`
+    ? `pingpoint-mcp: connected over stdio — wallet mode, payer ${walletAddress} on ${networkKey} (x402)`
     : "pingpoint-mcp: connected over stdio — API key mode",
 );

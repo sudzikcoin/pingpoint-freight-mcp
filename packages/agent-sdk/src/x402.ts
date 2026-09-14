@@ -2,31 +2,33 @@
  * x402 wallet mode: pay per call with USDC instead of an API key.
  *
  * Protocol (x402 v1, scheme "exact"): the first request goes out without
- * credentials, the server answers 402 with `accepts[]` (price, payTo, asset,
- * network, EIP-712 domain); the client signs an EIP-3009
- * TransferWithAuthorization for exactly that amount and repeats the request
- * with the base64 payload in `X-PAYMENT`. The server verifies the signature,
- * settles the transfer through its own relayer (the caller pays no gas) and
- * answers the original request with `X-PAYMENT-RESPONSE` (tx hash) attached.
- * Free operations (cancel) use the same handshake with a zero-value
- * authorization — it acts as the wallet's signature of identity.
+ * credentials, the server answers 402 with `accepts[]` — one offer per
+ * network it takes payment on (price, payTo, asset, network, and either the
+ * EIP-712 domain or the fee payer). The client picks the offer for its own
+ * network, signs, and repeats the request with the base64 payload in
+ * `X-PAYMENT`. The server verifies, settles through its own relayer (the
+ * caller pays no gas) and answers the original request with
+ * `X-PAYMENT-RESPONSE` (tx hash / signature) attached. Free operations
+ * (cancel) use the same handshake with a zero-value payment — it acts as the
+ * wallet's signature of identity.
  *
- * The SDK never talks to an RPC: everything it needs to sign is in the 402
- * offer, and the chain id comes from the network table below. Signing is
- * delegated to a caller-supplied `X402Signer` (a viem `privateKeyToAccount`
- * result fits as-is), so the package stays dependency-free.
+ * - EVM networks (Arc, Base): an EIP-3009 TransferWithAuthorization signed
+ *   with EIP-712 — no RPC needed, everything is in the offer plus the chain
+ *   id from the table below. Signing is delegated to an `X402Signer` (a viem
+ *   `privateKeyToAccount` result fits as-is).
+ * - Solana: a partially-signed transaction with one SPL `TransferChecked`
+ *   whose fee payer is the server's relayer (`extra.feePayer`); the SDK
+ *   builds it (see x402-solana.ts, two JSON-RPC reads) and an
+ *   `X402SolanaSigner` signs it.
+ * The package stays dependency-free either way.
  */
+import { buildSolanaPaymentHeader, isBase58Address, type FetchLike, type X402SolanaSigner } from "./x402-solana.js";
 
-export type X402NetworkKey = "arc-testnet" | "arc-mainnet";
+export type X402NetworkKey = "arc-testnet" | "arc-mainnet" | "base-mainnet" | "solana-mainnet";
 
-export interface X402Network {
+interface X402NetworkBase {
   key: X402NetworkKey;
-  chainId: number;
-  /** USDC contract (EIP-3009). */
-  usdc: `0x${string}`;
   decimals: number;
-  /** EIP-712 domain of the USDC contract. */
-  eip712: { name: string; version: string };
   explorerTxUrl?: (hash: string) => string;
   /**
    * False while the network's USDC parameters are not yet published; the
@@ -35,14 +37,43 @@ export interface X402Network {
   available: boolean;
 }
 
+/** EVM network: USDC with EIP-3009, signed with EIP-712. */
+export interface X402EvmNetwork extends X402NetworkBase {
+  vm: "evm";
+  chainId: number;
+  /** USDC contract (EIP-3009). */
+  usdc: `0x${string}`;
+  /** EIP-712 domain of the USDC contract. */
+  eip712: { name: string; version: string };
+}
+
+/** Solana network: USDC mint, partially-signed TransferChecked transaction. */
+export interface X402SvmNetwork extends X402NetworkBase {
+  vm: "svm";
+  /** CAIP-2 id the server may also use in offers. */
+  caip2: string;
+  /** USDC mint. */
+  usdc: string;
+  /** Default JSON-RPC endpoint (blockhash + treasury account lookup). */
+  rpcUrl: string;
+}
+
+export type X402Network = X402EvmNetwork | X402SvmNetwork;
+
 /**
  * Networks the SDK can sign for. Values must match the server's
  * `server/x402/config.ts` — the 402 offer is cross-checked against them so a
  * misconfigured server can never make the wallet sign for a different asset.
  */
-export const X402_NETWORKS: Record<X402NetworkKey, X402Network> = {
+export const X402_NETWORKS: {
+  "arc-testnet": X402EvmNetwork;
+  "arc-mainnet": X402EvmNetwork;
+  "base-mainnet": X402EvmNetwork;
+  "solana-mainnet": X402SvmNetwork;
+} = {
   "arc-testnet": {
     key: "arc-testnet",
+    vm: "evm",
     chainId: 5042002,
     usdc: "0x3600000000000000000000000000000000000000",
     decimals: 6,
@@ -54,11 +85,35 @@ export const X402_NETWORKS: Record<X402NetworkKey, X402Network> = {
   // `new PingPointAgent({ network: "arc-mainnet" })` throws.
   "arc-mainnet": {
     key: "arc-mainnet",
+    vm: "evm",
     chainId: 0,
     usdc: "0x0000000000000000000000000000000000000000",
     decimals: 6,
     eip712: { name: "USDC", version: "2" },
     available: false,
+  },
+  // Base mainnet: Circle USDC (FiatTokenV2_2). The EIP-712 domain name is
+  // "USD Coin" — verified against the contract's DOMAIN_SEPARATOR.
+  "base-mainnet": {
+    key: "base-mainnet",
+    vm: "evm",
+    chainId: 8453,
+    usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    decimals: 6,
+    eip712: { name: "USD Coin", version: "2" },
+    explorerTxUrl: (hash) => `https://basescan.org/tx/${hash}`,
+    available: true,
+  },
+  // Solana mainnet: Circle USDC mint (x402 exact/SVM spec, Circle docs).
+  "solana-mainnet": {
+    key: "solana-mainnet",
+    vm: "svm",
+    caip2: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+    usdc: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    decimals: 6,
+    rpcUrl: "https://api.mainnet-beta.solana.com",
+    explorerTxUrl: (sig) => `https://solscan.io/tx/${sig}`,
+    available: true,
   },
 };
 
@@ -91,8 +146,8 @@ export interface TransferAuthorizationMessage {
 }
 
 /**
- * What the SDK needs from a wallet: its address and an EIP-712 signer. A viem
- * local account (`privateKeyToAccount(key)`) satisfies this interface
+ * What the SDK needs from an EVM wallet: its address and an EIP-712 signer.
+ * A viem local account (`privateKeyToAccount(key)`) satisfies this interface
  * directly; so does any object that forwards to a hardware or remote signer.
  */
 export interface X402Signer {
@@ -103,6 +158,20 @@ export interface X402Signer {
     primaryType: "TransferWithAuthorization";
     message: TransferAuthorizationMessage;
   }): Promise<`0x${string}`>;
+}
+
+export type { X402SolanaSigner };
+/** Either kind of wallet; which one is required follows from the network's `vm`. */
+export type X402AnySigner = X402Signer | X402SolanaSigner;
+
+export function isEvmSigner(s: unknown): s is X402Signer {
+  return !!s && typeof s === "object" && /^0x[0-9a-fA-F]{40}$/.test(String((s as any).address)) && typeof (s as any).signTypedData === "function";
+}
+export function isSolanaSigner(s: unknown): s is X402SolanaSigner {
+  return !!s && typeof s === "object" && isBase58Address((s as any).publicKey) && typeof (s as any).signTransaction === "function";
+}
+export function signerAddress(s: X402AnySigner): string {
+  return isEvmSigner(s) ? s.address : (s as X402SolanaSigner).publicKey;
 }
 
 /** One entry of the server's 402 `accepts[]`. */
@@ -117,12 +186,13 @@ export interface PaymentRequirements {
   payTo: string;
   maxTimeoutSeconds: number;
   asset: string;
-  extra: { name: string; version: string };
+  /** EVM: EIP-712 domain (name, version). Solana: feePayer — the server's relayer. */
+  extra: { name?: string; version?: string; feePayer?: string };
 }
 
 /** Decoded `X-PAYMENT-RESPONSE`, attached as `payment` to the result of a paid call. */
 export interface X402Receipt {
-  /** Settlement transaction hash; empty string for a zero-value (free) authorization. */
+  /** Settlement transaction hash (EVM) or signature (Solana); empty string for a zero-value (free) payment. */
   transaction: string;
   network: string;
   /** Wallet address that paid. */
@@ -139,7 +209,7 @@ export function resolveNetwork(key: string): X402Network {
     throw new Error(`PingPointAgent: unknown network "${key}" — supported: ${Object.keys(X402_NETWORKS).join(", ")}`);
   }
   if (!net.available) {
-    throw new Error(`PingPointAgent: network "${key}" is not available yet (USDC on Arc mainnet is not published); use "arc-testnet"`);
+    throw new Error(`PingPointAgent: network "${key}" is not available yet (USDC on Arc mainnet is not published); use "arc-testnet", "base-mainnet" or "solana-mainnet"`);
   }
   return net;
 }
@@ -199,22 +269,35 @@ export function decodeBase64Json<T = unknown>(b64: string): T | null {
   }
 }
 
+/** Names under which the server may announce this network in `accepts[]`. */
+export function networkAliases(network: X402Network): Set<string> {
+  return network.vm === "evm"
+    ? new Set([network.key, `eip155:${network.chainId}`])
+    : new Set([network.key, network.caip2.toLowerCase(), "solana"]);
+}
+
 /**
  * Pick the offer this wallet can pay and make sure it is the asset we
  * expect. Returns null when the server offers nothing on our network.
  */
 export function selectOffer(accepts: unknown, network: X402Network): PaymentRequirements | null {
   if (!Array.isArray(accepts)) return null;
-  const aliases = new Set([network.key, `eip155:${network.chainId}`]);
+  const aliases = networkAliases(network);
   for (const a of accepts as PaymentRequirements[]) {
     if (!a || a.scheme !== "exact") continue;
     if (!aliases.has(String(a.network).toLowerCase())) continue;
-    if (String(a.asset).toLowerCase() !== network.usdc.toLowerCase()) {
+    const assetMatches = network.vm === "evm" ? String(a.asset).toLowerCase() === network.usdc.toLowerCase() : String(a.asset) === network.usdc;
+    if (!assetMatches) {
       throw new Error(
         `PingPointAgent: 402 offer asks for asset ${a.asset} on ${a.network}, but USDC there is ${network.usdc} — refusing to sign`,
       );
     }
-    if (!/^0x[0-9a-fA-F]{40}$/.test(String(a.payTo))) throw new Error(`PingPointAgent: 402 offer has a malformed payTo "${a.payTo}"`);
+    if (network.vm === "evm") {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(String(a.payTo))) throw new Error(`PingPointAgent: 402 offer has a malformed payTo "${a.payTo}"`);
+    } else {
+      if (!isBase58Address(a.payTo)) throw new Error(`PingPointAgent: 402 offer has a malformed payTo "${a.payTo}"`);
+      if (!isBase58Address(a.extra?.feePayer)) throw new Error("PingPointAgent: 402 offer for Solana names no valid extra.feePayer");
+    }
     if (!/^\d+$/.test(String(a.maxAmountRequired))) throw new Error(`PingPointAgent: 402 offer has a malformed amount "${a.maxAmountRequired}"`);
     return a;
   }
@@ -225,7 +308,7 @@ export function selectOffer(accepts: unknown, network: X402Network): PaymentRequ
  * Sign an EIP-3009 authorization for exactly `offer.maxAmountRequired` and
  * return the `X-PAYMENT` header value (base64 x402 payload).
  */
-export async function buildPaymentHeader(signer: X402Signer, offer: PaymentRequirements, network: X402Network): Promise<string> {
+export async function buildPaymentHeader(signer: X402Signer, offer: PaymentRequirements, network: X402EvmNetwork): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const timeout = Number.isFinite(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0 ? Math.floor(offer.maxTimeoutSeconds) : 300;
   const message: TransferAuthorizationMessage = {
@@ -263,6 +346,28 @@ export async function buildPaymentHeader(signer: X402Signer, offer: PaymentRequi
       },
     },
   });
+}
+
+export interface PaymentHeaderContext {
+  /** Solana only: JSON-RPC endpoint (defaults to the network table). */
+  rpcUrl?: string;
+  /** Solana only: fetch used for the two RPC reads. */
+  fetch: FetchLike;
+}
+
+/** `X-PAYMENT` for either kind of network: EVM signature or Solana transaction. */
+export async function buildPaymentHeaderFor(
+  signer: X402AnySigner,
+  offer: PaymentRequirements,
+  network: X402Network,
+  ctx: PaymentHeaderContext,
+): Promise<string> {
+  if (network.vm === "evm") {
+    if (!isEvmSigner(signer)) throw new Error(`PingPointAgent: ${network.key} needs an EVM wallet (address + signTypedData)`);
+    return buildPaymentHeader(signer, offer, network);
+  }
+  if (!isSolanaSigner(signer)) throw new Error(`PingPointAgent: ${network.key} needs a Solana wallet (publicKey + signTransaction)`);
+  return buildSolanaPaymentHeader(signer, offer, { rpcUrl: ctx.rpcUrl ?? network.rpcUrl, fetch: ctx.fetch, decimals: network.decimals });
 }
 
 export function receiptFromHeader(header: string | null, offer: PaymentRequirements, network: X402Network): X402Receipt | undefined {
