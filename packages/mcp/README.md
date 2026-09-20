@@ -2,7 +2,7 @@
 
 MCP server that gives an AI agent a **live truck GPS position**: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and cancel a load you no longer need.
 
-No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC](#pay-per-call-with-usdc) from a wallet on Arc testnet, Base or Solana.
+No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC](#pay-per-call-with-usdc) from a wallet on Arc, Base or Solana.
 
 ## Install
 
@@ -150,7 +150,8 @@ No account, no key: point the server at a wallet and every paid tool call is set
 
 | `PINGPOINT_NETWORK` | Key file holds | USDC |
 |---|---|---|
-| `arc-testnet` (default) | EVM private key, `0x` + 64 hex | Arc testnet USDC `0x3600…0000` |
+| `arc-mainnet` | EVM private key, `0x` + 64 hex | USDC on Arc `0x3600…0000` |
+| `arc-testnet` (default) | EVM private key, `0x` + 64 hex | Arc testnet USDC `0x3600…0000` (faucet) |
 | `base-mainnet` | EVM private key, `0x` + 64 hex | Circle USDC on Base `0x8335…2913` |
 | `solana-mainnet` | Solana secret key — the 64-byte JSON array written by `solana-keygen`, or base58 | Circle USDC mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` |
 
@@ -197,7 +198,7 @@ Fund the wallet with USDC on that network (ask `get_balance` — it returns the 
 | `get_pricing` | free | reads the server's 402 offers, nothing signed |
 | `get_balance` | free | one RPC read of the wallet's USDC (ERC-20 `balanceOf` or the Solana token account); `PINGPOINT_RPC_URL` overrides the public RPC |
 
-A refused call (403, 404, 429, invalid input, `PaymentFailed INSUFFICIENT_BALANCE`, `503 X402_RELAYER_LOW_GAS`) costs nothing: ownership, limits, balance and the relayer's gas are checked before settlement. EVM offers live 300 s with a one-time nonce per signature; a Solana transaction lives as long as its blockhash (about a minute). The SDK refuses offers above 1 USDC or on another asset or network before signing. `arc-mainnet` is reserved and refused until Circle publishes USDC on Arc mainnet. Keep the key file private (`chmod 600`) — a wallet holding just enough USDC for the day is the sensible setup. Public RPC endpoints (Base, Solana) rate-limit; set `PINGPOINT_RPC_URL` to your provider for steady use.
+A refused call (403, 404, 429, invalid input, `PaymentFailed INSUFFICIENT_BALANCE`, `503 X402_RELAYER_LOW_GAS`) costs nothing: ownership, limits, balance and the relayer's gas are checked before settlement. EVM offers live 300 s with a one-time nonce per signature; a Solana transaction lives as long as its blockhash (about a minute). The SDK refuses offers above 1 USDC or on another asset or network before signing. Keep the key file private (`chmod 600`) — a wallet holding just enough USDC for the day is the sensible setup. Public RPC endpoints (Base, Solana) rate-limit; set `PINGPOINT_RPC_URL` to your provider for steady use.
 
 ## Getting a key
 
@@ -226,7 +227,7 @@ The same prices apply in USDC when [paying per call with a wallet](#pay-per-call
 |---|---|
 | `PINGPOINT_AGENT_KEY` | Your `sup_agent_…` key. **Exactly one** of this and `PINGPOINT_WALLET_KEY_FILE` is required. |
 | `PINGPOINT_WALLET_KEY_FILE` | Path to a file holding the paying wallet's private key — pay per call with USDC instead of a key. EVM networks: `0x` + 64 hex. Solana: the `solana-keygen` JSON array (64 bytes) or base58. |
-| `PINGPOINT_NETWORK` | Wallet mode: `arc-testnet` (default), `base-mainnet` or `solana-mainnet` (`arc-mainnet` once USDC there is published). |
+| `PINGPOINT_NETWORK` | Wallet mode: `arc-testnet` (default), `arc-mainnet`, `base-mainnet` or `solana-mainnet`. |
 | `PINGPOINT_RPC_URL` | Wallet mode, optional: JSON-RPC URL of that chain for `get_balance` (and, on Solana, the blockhash read that every payment needs). Defaults to the public RPC, which rate-limits. |
 | `PINGPOINT_BASE_URL` | Optional. Defaults to `https://api.suverse.io` with a key and `https://pingpoint.suverse.io` with a wallet. |
 

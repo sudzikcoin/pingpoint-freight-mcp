@@ -1,6 +1,6 @@
 {
   "name": "@suverselabs/pingpoint-sdk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "TypeScript SDK for PingPoint freight tracking: create a load, the driver joins from an SMS link, then read live truck GPS, stop timeline, ETA and post-trip stats, or cancel the load. Typed errors, zero deps, prepaid per call or USDC on Arc, Base or Solana (x402).",
   "license": "MIT",
   "type": "module",

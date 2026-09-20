@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 — 2026-09-20
+
+Arc mainnet in wallet mode.
+
+- **Added** `PINGPOINT_NETWORK=arc-mainnet` — the key file holds an EVM private key, payments settle in USDC on Arc (chain 5042, USDC `0x3600…0000`, domain "USDC"/2); `get_balance` reads the wallet's USDC on Arc via `https://rpc.mainnet.arc.io` (override with `PINGPOINT_RPC_URL`). Paid results link to `explorer.arc.io`. It used to be refused as "not available yet".
+- **Changed** the default `PINGPOINT_NETWORK` stays `arc-testnet`; the PingPoint server now lists `arc-mainnet` first in its 402 offers, and its alias `arc` means `arc-mainnet` — use `arc-testnet` for the testnet.
+- **Changed** requires `@suverselabs/pingpoint-sdk` ^0.5.1. API key mode behaves exactly as 0.5.0.
+
 ## 0.5.0 — 2026-09-14
 
 Wallet mode: pay per call with USDC (x402) instead of holding an API key — on Arc testnet, Base or Solana.

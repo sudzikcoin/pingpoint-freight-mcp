@@ -13,8 +13,9 @@
  *                               private key; paid calls are settled per call
  *                               in USDC via x402, no account needed.
  *                               PINGPOINT_NETWORK picks the chain:
- *                               arc-testnet (default) / base-mainnet — the
- *                               file holds an EVM key (0x + 64 hex);
+ *                               arc-testnet (default) / arc-mainnet /
+ *                               base-mainnet — the file holds an EVM key
+ *                               (0x + 64 hex);
  *                               solana-mainnet — the file holds a Solana
  *                               secret key (64-byte JSON array as written by
  *                               solana-keygen, or base58).
@@ -26,9 +27,9 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { createPublicClient, formatUnits, http } from "viem";
+import { createPublicClient, defineChain, formatUnits, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { arcTestnet, base } from "viem/chains";
+import { arc, arcTestnet, base } from "viem/chains";
 import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
   PingPointAgent,
@@ -61,7 +62,7 @@ if (!apiKey && !walletKeyFile) {
   console.error(
     "pingpoint-mcp: no credentials.\n" +
       "Either PINGPOINT_AGENT_KEY — get your sup_agent_… key from the PingPoint cabinet (Integrations → Agent API) —\n" +
-      "or PINGPOINT_WALLET_KEY_FILE — a file with the paying wallet's private key (EVM: 0x + 64 hex for arc-testnet / base-mainnet; Solana: solana-keygen JSON or base58 for solana-mainnet), to pay per call in USDC (x402).\n" +
+      "or PINGPOINT_WALLET_KEY_FILE — a file with the paying wallet's private key (EVM: 0x + 64 hex for arc-mainnet / arc-testnet / base-mainnet; Solana: solana-keygen JSON or base58 for solana-mainnet), to pay per call in USDC (x402).\n" +
       "Put it in the env of this MCP server's config entry.",
   );
   process.exit(1);
@@ -154,7 +155,7 @@ const COST = walletMode
       createShort: "$0.65",
     };
 
-const server = new McpServer({ name: "pingpoint", version: "0.5.0" });
+const server = new McpServer({ name: "pingpoint", version: "0.5.1" });
 
 const stopSchema = z.object({
   address: z.string().describe("Street address"),
@@ -431,7 +432,13 @@ const ERC20_BALANCE_OF = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "account", type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
 
-const EVM_CHAINS = { "arc-testnet": arcTestnet, "base-mainnet": base } as const;
+// viem ships `arc` (chain 5042) without an RPC URL or explorer — fill them in.
+const arcMainnet = defineChain({
+  ...arc,
+  rpcUrls: { default: { http: ["https://rpc.mainnet.arc.io"] } },
+  blockExplorers: { default: { name: "Arc Explorer", url: "https://explorer.arc.io" } },
+});
+const EVM_CHAINS = { "arc-mainnet": arcMainnet, "arc-testnet": arcTestnet, "base-mainnet": base } as const;
 
 /** Solana: USDC held in the wallet's associated token account (0 when it does not exist yet). */
 async function solanaUsdcBalance(rpcUrl: string, owner: string, mint: string, decimals: number): Promise<bigint> {

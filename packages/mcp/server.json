@@ -8,13 +8,13 @@
     "subfolder": "packages/mcp"
   },
   "websiteUrl": "https://pingpoint.suverse.io/docs",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@suverselabs/pingpoint-mcp",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "transport": {
         "type": "stdio"
       },
@@ -28,14 +28,14 @@
         },
         {
           "name": "PINGPOINT_WALLET_KEY_FILE",
-          "description": "Pay per call with USDC (x402) instead of a key: path to a file holding the wallet key - EVM private key (0x + 64 hex) for arc-testnet/base-mainnet, solana-keygen JSON or base58 secret for solana-mainnet. Either this or PINGPOINT_AGENT_KEY.",
+          "description": "Pay per call with USDC (x402) instead of a key: path to a file holding the wallet key - EVM private key (0x + 64 hex) for arc-mainnet/arc-testnet/base-mainnet, solana-keygen JSON or base58 secret for solana-mainnet. Either this or PINGPOINT_AGENT_KEY.",
           "isRequired": false,
           "isSecret": true,
           "format": "filepath"
         },
         {
           "name": "PINGPOINT_NETWORK",
-          "description": "Network for wallet mode: arc-testnet (default), base-mainnet or solana-mainnet (arc-mainnet once USDC on Arc mainnet is published)",
+          "description": "Network for wallet mode: arc-testnet (default), arc-mainnet, base-mainnet or solana-mainnet",
           "isRequired": false,
           "isSecret": false,
           "format": "string",

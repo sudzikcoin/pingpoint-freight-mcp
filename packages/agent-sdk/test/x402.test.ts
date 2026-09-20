@@ -112,10 +112,35 @@ describe("wallet mode: construction", () => {
     expect(() => new PingPointAgent({ wallet: { address: "nope" } as any, network: "arc-testnet" })).toThrow(/signTypedData/);
   });
 
-  it("refuses unknown and not-yet-available networks", () => {
+  it("refuses unknown networks; all four built-in networks construct", () => {
     const { signer } = fakeSigner();
     expect(() => new PingPointAgent({ wallet: signer, network: "base" as any })).toThrow(/unknown network/);
-    expect(() => new PingPointAgent({ wallet: signer, network: "arc-mainnet" })).toThrow(/not available yet/);
+    for (const key of ["arc-mainnet", "arc-testnet", "base-mainnet"] as const) {
+      expect(new PingPointAgent({ wallet: signer, network: key }).authMode).toBe("wallet");
+    }
+    expect(X402_NETWORKS["arc-mainnet"]).toMatchObject({ vm: "evm", chainId: 5042, usdc: NET.usdc, eip712: { name: "USDC", version: "2" }, available: true });
+    expect(X402_NETWORKS["arc-mainnet"].explorerTxUrl?.("0xabc")).toBe("https://explorer.arc.io/tx/0xabc");
+  });
+
+  it("arc-mainnet: picks its own offer out of four, signs the USDC/2 domain on chain 5042, links explorer.arc.io", async () => {
+    const MAIN = X402_NETWORKS["arc-mainnet"];
+    const TREASURY = "0x260fbe1ec46968ee02e5b972507d7bb7f09f82b0";
+    const accepts = [
+      offer("650000", "/api/internal/loads", { network: "arc-mainnet", payTo: TREASURY, asset: MAIN.usdc }),
+      offer("650000", "/api/internal/loads", { network: "base-mainnet", payTo: TREASURY, asset: X402_NETWORKS["base-mainnet"].usdc, extra: { name: "USD Coin", version: "2" } }),
+      offer("650000", "/api/internal/loads", { network: "solana-mainnet", payTo: "CBYMYxfMGdA98qkzrYqTzTiQhP3H2scU95EB4ZxoRxuM", asset: X402_NETWORKS["solana-mainnet"].usdc, extra: { feePayer: "EaCxdJ2fAZB6Ercv6RVKzRGaGDLxvmpSa4qeCMzUpPTw" } }),
+      offer("650000", "/api/internal/loads"),
+    ];
+    const created = { loadId: "id1", loadNumber: "LD-2026-514214", trackingLink: "t", driverWebLink: "d", driverAppLink: "a", driverResolution: "bound" };
+    const { agent, captured, signed } = walletAgent(
+      { status: 201, body: created, settlement: { success: true, transaction: "0x0736f9bd", network: "arc-mainnet", payer: PAYER } },
+      { accepts, network: "arc-mainnet" },
+    );
+    const res = await agent.createLoad(minimalLoad);
+    expect(captured[1].xPayment.network).toBe("arc-mainnet");
+    expect(captured[1].xPayment.payload.authorization.to).toBe(TREASURY);
+    expect(signed[0].domain).toEqual({ name: "USDC", version: "2", chainId: 5042, verifyingContract: MAIN.usdc });
+    expect(res.payment).toMatchObject({ network: "arc-mainnet", transaction: "0x0736f9bd", amountUsdc: "0.65", explorerUrl: "https://explorer.arc.io/tx/0x0736f9bd" });
   });
 
   it("defaults the base URL to the PingPoint host and reports the mode", () => {

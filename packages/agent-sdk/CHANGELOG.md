@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 — 2026-09-20
+
+Arc mainnet joins the wallet door.
+
+- **Added** `arc-mainnet` to `X402_NETWORKS`: chain 5042, USDC `0x3600000000000000000000000000000000000000` (the same protocol address as on the testnet), EIP-712 domain "USDC"/2 (verified against the contract's `DOMAIN_SEPARATOR`), explorer `https://explorer.arc.io/tx/…`. `new PingPointAgent({ wallet, network: "arc-mainnet" })` now constructs and pays; it used to throw "not available yet".
+- **Changed** the "not available yet" error (kept for future reserved networks) lists the currently available network keys instead of a fixed string.
+- Server side: the x402 door on `pingpoint.suverse.io` offers `arc-mainnet` first in `accepts[]` (then `base-mainnet`, `solana-mainnet`, `arc-testnet`). The server alias `arc` now means `arc-mainnet`; use `arc-testnet` for the testnet. Nothing else changes; still zero runtime dependencies.
+
 ## 0.5.0 — 2026-09-14
 
 Second way to authenticate: a wallet instead of an API key, paying per call with USDC over x402 — on Arc testnet, Base or Solana.

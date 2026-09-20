@@ -224,8 +224,25 @@ describe("wallet mode: bootstrap refusals", () => {
     expect(out).not.toContain("not-a-key");
   });
 
-  it("unavailable network → refuses", async () => {
-    const out = await exitOf({ PINGPOINT_WALLET_KEY_FILE: join(dir, "wallet.key"), PINGPOINT_NETWORK: "arc-mainnet" });
-    expect(out).toMatch(/^1:.*not available yet/s);
+  it("unknown network → refuses and lists the known ones", async () => {
+    const out = await exitOf({ PINGPOINT_WALLET_KEY_FILE: join(dir, "wallet.key"), PINGPOINT_NETWORK: "arc-sepolia" });
+    expect(out).toMatch(/^1:.*unknown PINGPOINT_NETWORK "arc-sepolia"/s);
+    expect(out).toContain("arc-mainnet");
   });
+
+  it("arc-mainnet → starts in wallet mode with prices quoted on arc-mainnet", async () => {
+    const c = await connect({
+      PINGPOINT_WALLET_KEY_FILE: join(dir, "wallet.key"),
+      PINGPOINT_NETWORK: "arc-mainnet",
+      PINGPOINT_BASE_URL: `http://127.0.0.1:${mock.port}`,
+    });
+    try {
+      const { tools } = await c.listTools();
+      const create = tools.find((t) => t.name === "create_load")!;
+      expect(create.description).toContain("0.65 USDC");
+      expect(create.description).toContain("on arc-mainnet");
+    } finally {
+      await c.close();
+    }
+  }, 15000);
 });

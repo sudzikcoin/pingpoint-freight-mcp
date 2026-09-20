@@ -2,7 +2,7 @@
 
 TypeScript SDK for **live truck GPS tracking** over the PingPoint Agent API: create a freight load, PingPoint texts the driver an app link (onboarding takes about a minute — no ELD provider, no corporate account, no annual contract), then read live position, GPS track, stop timeline and ETA, and cancel a load you no longer need — from your own software or AI agent.
 
-No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC](#pay-per-call-with-usdc) from a wallet on Arc testnet, Base or Solana.
+No account yet? A **sandbox key** is published at <https://pingpoint.suverse.io/docs/#sandbox>: same endpoints, no signup, and the load drives itself through the full cycle in about 20 minutes. Or skip keys entirely and [pay per call with USDC](#pay-per-call-with-usdc) from a wallet on Arc, Base or Solana.
 
 ```bash
 npm install @suverselabs/pingpoint-sdk
@@ -165,15 +165,16 @@ PingPoint pushes events to the webhook URL configured in the cabinet (Integratio
 
 ## Pay per call with USDC
 
-The same operations without an account or a key: the client pays each call from a wallet, in USDC, over the [x402](https://x402.org) protocol (HTTP 402 + a signed USDC transfer). No prepaid balance, no facilitator, no gas — PingPoint's relayer submits the transfer and pays the gas; you only sign. Three networks:
+The same operations without an account or a key: the client pays each call from a wallet, in USDC, over the [x402](https://x402.org) protocol (HTTP 402 + a signed USDC transfer). No prepaid balance, no facilitator, no gas — PingPoint's relayer submits the transfer and pays the gas; you only sign. Four networks:
 
 | `network` | Chain | USDC | Wallet the SDK needs | Explorer |
 |---|---|---|---|---|
-| `arc-testnet` | Arc testnet (5042002) | `0x3600…0000` | EVM: `{ address, signTypedData }` | testnet.arcscan.app |
+| `arc-mainnet` | Arc (5042) | `0x3600…0000` (domain "USDC"/2) | EVM: `{ address, signTypedData }` | explorer.arc.io |
+| `arc-testnet` | Arc testnet (5042002) | `0x3600…0000` (faucet USDC) | EVM: `{ address, signTypedData }` | testnet.arcscan.app |
 | `base-mainnet` | Base (8453) | `0x8335…2913` (Circle, domain "USD Coin"/2) | EVM: `{ address, signTypedData }` | basescan.org |
 | `solana-mainnet` | Solana mainnet | mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | Solana: `{ publicKey, signTransaction }` | solscan.io |
 
-`arc-mainnet` is reserved and throws until Circle publishes USDC on Arc mainnet.
+Arc mainnet, Base and Solana carry real USDC; Arc testnet is for trying things out with faucet USDC.
 
 **EVM (Arc, Base)** — any EIP-712 signer; a viem local account fits as-is:
 
@@ -183,11 +184,11 @@ import { privateKeyToAccount } from "viem/accounts";
 
 const pp = new PingPointAgent({
   wallet: privateKeyToAccount(process.env.WALLET_KEY as `0x${string}`),
-  network: "base-mainnet", // or "arc-testnet"
+  network: "arc-mainnet", // or "base-mainnet" / "arc-testnet"
 });
 
 const load = await pp.createLoad({ driverPhone, pickups, deliveries }); // 0.65 USDC
-console.log(load.loadNumber, load.payment?.explorerUrl);               // basescan link
+console.log(load.loadNumber, load.payment?.explorerUrl);               // explorer link (arc / basescan / solscan)
 
 const pos = await pp.getPosition(load.loadNumber);                     // 0.02 USDC
 await pp.cancelLoad(load.loadNumber);                                  // free — zero-value signature proves ownership
@@ -280,7 +281,7 @@ new PingPointAgent({
 
 new PingPointAgent({
   wallet: privateKeyToAccount(key), // EVM: { address, signTypedData }; Solana: { publicKey, signTransaction }
-  network: "arc-testnet",           // required with a wallet: arc-testnet | base-mainnet | solana-mainnet
+  network: "arc-mainnet",           // required with a wallet: arc-mainnet | arc-testnet | base-mainnet | solana-mainnet
   maxUsdcPerCall: 1,                // default: refuse offers above 1 USDC
   solanaRpcUrl: "https://…",        // Solana only, optional (default: public mainnet RPC)
   baseUrl: "https://pingpoint.suverse.io", // default with a wallet

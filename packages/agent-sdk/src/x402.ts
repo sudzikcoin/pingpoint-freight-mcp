@@ -81,16 +81,18 @@ export const X402_NETWORKS: {
     explorerTxUrl: (hash) => `https://testnet.arcscan.app/tx/${hash}`,
     available: true,
   },
-  // Filled in once Circle publishes the Arc mainnet USDC contract; until then
-  // `new PingPointAgent({ network: "arc-mainnet" })` throws.
+  // Arc mainnet: chain 5042, USDC at the same protocol address as on the
+  // testnet, EIP-712 domain "USDC"/2 — verified against the contract's
+  // DOMAIN_SEPARATOR on 2026-09-19. Gas is USDC itself; the SDK never pays it.
   "arc-mainnet": {
     key: "arc-mainnet",
     vm: "evm",
-    chainId: 0,
-    usdc: "0x0000000000000000000000000000000000000000",
+    chainId: 5042,
+    usdc: "0x3600000000000000000000000000000000000000",
     decimals: 6,
     eip712: { name: "USDC", version: "2" },
-    available: false,
+    explorerTxUrl: (hash) => `https://explorer.arc.io/tx/${hash}`,
+    available: true,
   },
   // Base mainnet: Circle USDC (FiatTokenV2_2). The EIP-712 domain name is
   // "USD Coin" — verified against the contract's DOMAIN_SEPARATOR.
@@ -209,7 +211,8 @@ export function resolveNetwork(key: string): X402Network {
     throw new Error(`PingPointAgent: unknown network "${key}" — supported: ${Object.keys(X402_NETWORKS).join(", ")}`);
   }
   if (!net.available) {
-    throw new Error(`PingPointAgent: network "${key}" is not available yet (USDC on Arc mainnet is not published); use "arc-testnet", "base-mainnet" or "solana-mainnet"`);
+    const available = Object.values(X402_NETWORKS).filter((n) => n.available).map((n) => `"${n.key}"`).join(", ");
+    throw new Error(`PingPointAgent: network "${key}" is not available yet; use one of ${available}`);
   }
   return net;
 }

@@ -54,13 +54,13 @@ export interface PingPointAgentKeyOptions extends CommonOptions {
 export interface PingPointAgentWalletOptions extends CommonOptions {
   apiKey?: undefined;
   /**
-   * The paying wallet. EVM networks (`arc-testnet`, `base-mainnet`): an
+   * The paying wallet. EVM networks (`arc-mainnet`, `arc-testnet`, `base-mainnet`): an
    * EIP-712 signer — a viem `privateKeyToAccount(key)` works as-is.
    * `solana-mainnet`: `{ publicKey, signTransaction }` — see README for the
    * `@solana/web3.js` Keypair adapter.
    */
   wallet: X402AnySigner;
-  /** Network to pay on: `arc-testnet`, `base-mainnet` or `solana-mainnet` (`arc-mainnet` once Circle publishes USDC there). */
+  /** Network to pay on: `arc-mainnet`, `arc-testnet`, `base-mainnet` or `solana-mainnet`. */
   network: X402NetworkKey;
   /**
    * Safety cap: refuse (with `WalletModeError`, before signing) any 402 offer
@@ -92,7 +92,7 @@ type WalletAuth = { signer: X402AnySigner; network: X402Network; maxPerCall: big
  *   broker's prepaid balance: $0.65 per load created, $0.02 per position or
  *   trip-stats read — everything else is free.
  * - `wallet` + `network` — x402: the same operations paid per call in USDC
- *   on Arc testnet, Base or Solana, straight from the wallet (0.65 / 0.02 /
+ *   on Arc (mainnet or testnet), Base or Solana, straight from the wallet (0.65 / 0.02 /
  *   0.02 USDC; cancel free). No account, no key; a wallet only ever sees the
  *   loads it created.
  *
@@ -116,7 +116,7 @@ export class PingPointAgent {
     }
     if (hasWallet) {
       const w = options as PingPointAgentWalletOptions;
-      if (!w.network) throw new Error("PingPointAgent: network is required with a wallet (\"arc-testnet\", \"base-mainnet\" or \"solana-mainnet\")");
+      if (!w.network) throw new Error("PingPointAgent: network is required with a wallet (\"arc-mainnet\", \"arc-testnet\", \"base-mainnet\" or \"solana-mainnet\")");
       const network = resolveNetwork(w.network);
       if (network.vm === "evm" && !isEvmSigner(w.wallet)) {
         throw new Error(`PingPointAgent: ${network.key} needs an EVM wallet exposing \`address\` (0x…) and \`signTypedData()\` — a viem local account works as-is`);
