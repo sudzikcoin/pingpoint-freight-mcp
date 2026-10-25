@@ -8,13 +8,13 @@
     "subfolder": "packages/mcp"
   },
   "websiteUrl": "https://pingpoint.suverse.io/docs",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@suverselabs/pingpoint-mcp",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "transport": {
         "type": "stdio"
       },
@@ -54,6 +54,35 @@
           "isRequired": false,
           "isSecret": false,
           "format": "string"
+        },
+        {
+          "name": "PINGPOINT_HTTP_PORT",
+          "description": "Self-hosting only: serve Streamable HTTP on this port (POST /mcp) instead of stdio; every client then sends its own Authorization: Bearer key",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "number"
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://pingpoint.suverse.io/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer + your PingPoint Agent API key (sup_agent_...), issued in the cabinet: Integrations -> Agent API. Tool listing works without it; tool calls need it.",
+          "isRequired": true,
+          "isSecret": true,
+          "value": "Bearer {api_key}",
+          "variables": {
+            "api_key": {
+              "description": "PingPoint Agent API key (sup_agent_...)",
+              "isRequired": true,
+              "isSecret": true
+            }
+          }
         }
       ]
     }

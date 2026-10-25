@@ -30,6 +30,19 @@ Or add to your MCP config (Claude Desktop: `claude_desktop_config.json`; Claude 
 
 Restart the agent and the tools appear.
 
+### Hosted endpoint (no install)
+
+Clients that speak MCP Streamable HTTP can connect straight to
+
+```
+https://pingpoint.suverse.io/mcp
+Authorization: Bearer sup_agent_…
+```
+
+Claude Code: `claude mcp add --transport http pingpoint https://pingpoint.suverse.io/mcp --header "Authorization: Bearer sup_agent_…"`.
+
+The server is stateless and keeps no credentials: each request runs with the key it carries. Listing tools works without a key; calling one without it answers HTTP 401. Same tools, same prices. Wallet mode (pay per call with USDC) is available only when you run the package yourself.
+
 ## Tools
 
 | Tool | What it does | Returns | Price |
@@ -229,6 +242,7 @@ The same prices apply in USDC when [paying per call with a wallet](#pay-per-call
 | `PINGPOINT_WALLET_KEY_FILE` | Path to a file holding the paying wallet's private key — pay per call with USDC instead of a key. EVM networks: `0x` + 64 hex. Solana: the `solana-keygen` JSON array (64 bytes) or base58. |
 | `PINGPOINT_NETWORK` | Wallet mode: `arc-testnet` (default), `arc-mainnet`, `base-mainnet` or `solana-mainnet`. |
 | `PINGPOINT_RPC_URL` | Wallet mode, optional: JSON-RPC URL of that chain for `get_balance` (and, on Solana, the blockhash read that every payment needs). Defaults to the public RPC, which rate-limits. |
+| `PINGPOINT_HTTP_PORT` | Optional, self-hosting: serve Streamable HTTP on `POST /mcp` of this port instead of stdio (`PINGPOINT_HTTP_HOST` defaults to `127.0.0.1`). Clients send their own `Authorization: Bearer` key; the server must not have a key or wallet of its own. |
 | `PINGPOINT_BASE_URL` | Optional. Defaults to `https://api.suverse.io` with a key and `https://pingpoint.suverse.io` with a wallet. |
 
 Built on [`@suverselabs/pingpoint-sdk`](https://www.npmjs.com/package/@suverselabs/pingpoint-sdk) — same contract, one implementation. Node ≥ 18. Runtime deps: the MCP SDK, zod, viem (EVM wallet signing and balance read) and `@solana/web3.js` (Solana keypair signing).

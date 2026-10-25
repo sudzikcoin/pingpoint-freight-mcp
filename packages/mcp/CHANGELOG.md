@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 — 2026-10-25
+
+Hosted endpoint: connect over Streamable HTTP without installing anything.
+
+- **Added** hosted server at `https://pingpoint.suverse.io/mcp` (MCP Streamable HTTP, stateless). Send your key as `Authorization: Bearer sup_agent_…`; every request is served with that key alone — the hosted server keeps no credentials. `initialize` and `tools/list` work without a key, so clients and catalogs can discover the tools; a `tools/call` without one answers HTTP 401. Prices are the same as with the npm package (charged to the key's prepaid balance). Wallet mode (x402) stays local-only: run the package with `PINGPOINT_WALLET_KEY_FILE`.
+- **Added** `PINGPOINT_HTTP_PORT` (and `PINGPOINT_HTTP_HOST`, default `127.0.0.1`) to self-host the same endpoint: the server listens on `POST /mcp` (plus `GET /healthz`) instead of stdio and refuses to start if `PINGPOINT_AGENT_KEY` or `PINGPOINT_WALLET_KEY_FILE` is also set.
+- **Changed** registry manifest lists the hosted endpoint under `remotes`. The stdio behaviour is exactly as 0.5.1.
+
 ## 0.5.1 — 2026-09-20
 
 Arc mainnet in wallet mode.

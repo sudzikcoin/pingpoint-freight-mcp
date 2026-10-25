@@ -22,10 +22,19 @@
  *   PINGPOINT_RPC_URL         — optional JSON-RPC endpoint for that chain
  *                               (get_balance; on Solana also the blockhash
  *                               read needed to build a payment).
+ *
+ * Hosted mode: PINGPOINT_HTTP_PORT serves MCP Streamable HTTP (stateless) on
+ * POST /mcp instead of stdio. The server holds NO credentials then — every
+ * client sends its own `Authorization: Bearer sup_agent_…`, and each request
+ * gets a fresh client + server bound to that key. initialize / tools/list
+ * work without a key (discovery); tools/call without one answers 401.
+ * PINGPOINT_HTTP_HOST defaults to 127.0.0.1 (meant to sit behind nginx).
  */
 import { readFileSync } from "node:fs";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { createPublicClient, defineChain, formatUnits, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -53,12 +62,23 @@ const apiKey = process.env.PINGPOINT_AGENT_KEY;
 const walletKeyFile = process.env.PINGPOINT_WALLET_KEY_FILE;
 const networkKey = (process.env.PINGPOINT_NETWORK || "arc-testnet").trim() as X402NetworkKey;
 const baseUrl = process.env.PINGPOINT_BASE_URL || undefined;
+const httpPort = process.env.PINGPOINT_HTTP_PORT ? Number(process.env.PINGPOINT_HTTP_PORT) : null;
 
-if (apiKey && walletKeyFile) {
+if (httpPort !== null) {
+  if (!Number.isInteger(httpPort) || httpPort <= 0 || httpPort > 65535) {
+    console.error(`pingpoint-mcp: PINGPOINT_HTTP_PORT must be a TCP port, got "${process.env.PINGPOINT_HTTP_PORT}".`);
+    process.exit(1);
+  }
+  // A hosted server must never pay for anonymous callers with its own credentials.
+  if (apiKey || walletKeyFile) {
+    console.error("pingpoint-mcp: HTTP mode takes credentials from each request (Authorization: Bearer) — unset PINGPOINT_AGENT_KEY / PINGPOINT_WALLET_KEY_FILE.");
+    process.exit(1);
+  }
+} else if (apiKey && walletKeyFile) {
   console.error("pingpoint-mcp: set either PINGPOINT_AGENT_KEY or PINGPOINT_WALLET_KEY_FILE, not both.");
   process.exit(1);
 }
-if (!apiKey && !walletKeyFile) {
+if (httpPort === null && !apiKey && !walletKeyFile) {
   console.error(
     "pingpoint-mcp: no credentials.\n" +
       "Either PINGPOINT_AGENT_KEY — get your sup_agent_… key from the PingPoint cabinet (Integrations → Agent API) —\n" +
@@ -94,7 +114,7 @@ function keypairSigner(kp: Keypair): X402SolanaSigner {
   };
 }
 
-let agent: PingPointAgent;
+let agent: PingPointAgent | null = null;
 let wallet: X402AnySigner | null = null;
 let walletAddress = "";
 const networkEntry = (X402_NETWORKS as Record<string, (typeof X402_NETWORKS)[X402NetworkKey] | undefined>)[networkKey];
@@ -134,8 +154,8 @@ if (walletKeyFile) {
     console.error(`pingpoint-mcp: ${(err as Error).message}`);
     process.exit(1);
   }
-} else {
-  agent = new PingPointAgent({ apiKey: apiKey!, baseUrl });
+} else if (apiKey) {
+  agent = new PingPointAgent({ apiKey, baseUrl });
 }
 const walletMode = wallet !== null;
 const network = walletMode ? networkEntry! : null;
@@ -155,7 +175,6 @@ const COST = walletMode
       createShort: "$0.65",
     };
 
-const server = new McpServer({ name: "pingpoint", version: "0.5.1" });
 
 const stopSchema = z.object({
   address: z.string().describe("Street address"),
@@ -264,170 +283,6 @@ function fail(err: unknown) {
   };
 }
 
-server.registerTool(
-  "create_load",
-  {
-    title: "Create a freight load",
-    description:
-      (walletMode
-        ? "Create a freight load owned by your wallet and get a public tracking link plus a driver app link. "
-        : "Create a freight load under the broker account tied to your key and get a public tracking link plus a driver app link. ") +
-      `${COST.create} Use when the user wants to dispatch or register a new shipment. ` +
-      "Required: driverPhone (E.164 — the driver link is sent to this number by PingPoint), pickups and deliveries arrays; " +
-      "every stop needs address, city, state, zip (facilityName optional). A load takes 1-2 pickups and 1-3 deliveries; " +
-      "array order is the stop sequence and stops cannot be added later. Per stop, date is the window start and dateTo the " +
-      "window end — onTime is measured against the dateTo of the last delivery. " +
-      "Optional: shipperName, carrierName, equipmentType, customerRef (dedup key — re-sending the same customerRef returns the " +
-      "existing load instead of creating a duplicate), rate, miles, weight, truckNumber. " +
-      "Never call twice for the same shipment; when retrying after a failure pass the same idempotencyKey." +
-      (walletMode ? " Limit: 20 loads per 24 hours per wallet (RateLimited X402_DAILY_LIMIT beyond that)." : ""),
-    inputSchema: {
-      driverPhone: z.string().describe("Driver's phone in E.164, e.g. +14155551234. The load link is sent here."),
-      pickups: z.array(stopSchema).min(1).max(2).describe("Pickup stops in order. 1-2 per load."),
-      deliveries: z.array(stopSchema).min(1).max(3).describe("Delivery stops in order. 1-3 per load."),
-      shipperName: z.string().optional(),
-      carrierName: z.string().optional(),
-      equipmentType: z.string().optional().describe("e.g. VAN, REEFER, FLATBED"),
-      customerRef: z.string().optional().describe("Your reference (PO number). Also the dedup key."),
-      rate: z.number().optional().describe("Rate in USD, informational"),
-      miles: z.number().optional(),
-      weight: z.number().optional().describe("Cargo weight in pounds"),
-      truckNumber: z.string().optional().describe("Bind to a known truck as fallback driver resolution"),
-      idempotencyKey: z.string().optional().describe("Pass the same value on retries so the balance is charged at most once"),
-    },
-  },
-  async ({ idempotencyKey, ...input }) => {
-    try {
-      return ok(await agent.createLoad(input, { idempotencyKey }));
-    } catch (err) {
-      return fail(err);
-    }
-  },
-);
-
-server.registerTool(
-  "get_load_position",
-  {
-    title: "Get load position",
-    description:
-      "Read a load's live state by load number: current status, GPS track (the 500 most recent points, oldest first; " +
-      "speed in mph, heading in degrees 0-359), stops with arrival/departure timestamps, " +
-      "on-time flag, distance covered over the full track (miles) and an ETA block for the next stop. " +
-      "Also shows the driver's side: driverTracking = NOT_BOUND (link never opened in the app), BOUND_SILENT (app bound, " +
-      "no position yet), DECLINED (driver refused location sharing, see declinedAt), REPORTING (positions arriving), " +
-      "PAUSED_BY_DRIVER (sharing paused from the app), null when no driver; plus inviteSentAt (driver-link SMS) and " +
-      "linkOpenedAt (link opened in a browser). Use these to explain a silent load instead of guessing from an empty track. " +
-      `${COST.read} ` +
-      (walletMode ? "Only loads created by this wallet are readable (another wallet's load answers 403). " : "") +
-      "Use when the user asks where a load is, how it is progressing, or whether the driver is sharing. " +
-      "Do not poll in a loop — every call is billed.",
-    inputSchema: {
-      loadNumber: z.string().describe("PingPoint load number, e.g. LD-2026-123456"),
-    },
-  },
-  async ({ loadNumber }) => {
-    try {
-      return ok(await agent.getPosition(loadNumber));
-    } catch (err) {
-      return fail(err);
-    }
-  },
-);
-
-server.registerTool(
-  "get_trip_stats",
-  {
-    title: "Get trip summary stats",
-    description:
-      "Aggregated summary of a load's whole GPS trip, computed over every recorded ping: distance (miles), duration, " +
-      "average/max speed (mph), hard-acceleration and hard-braking counts, city/highway/parked/night shares (percent) " +
-      `and GPS coverage, plus first/last ping timestamps (UTC). ${COST.read} ` +
-      "Use for a COMPLETED (DELIVERED) load — when the user asks how a trip went, wants post-trip scoring, CO2/fuel " +
-      "estimation or detention evidence; on an in-progress load it returns the trip so far. " +
-      `Do NOT use this to find where the truck is right now — that is get_load_position (${COST.readShort}), which returns the live ` +
-      "position and ETA; get_trip_stats returns totals over the finished journey.",
-    inputSchema: {
-      loadNumber: z.string().describe("PingPoint load number, e.g. LD-2026-123456"),
-    },
-  },
-  async ({ loadNumber }) => {
-    try {
-      return ok(await agent.getTripStats(loadNumber));
-    } catch (err) {
-      return fail(err);
-    }
-  },
-);
-
-server.registerTool(
-  "update_load_status",
-  {
-    title: "Update load status (not available — statuses are GPS-verified)",
-    description:
-      "Not part of the API: every call returns 501 OPERATION_NOT_AVAILABLE. PingPoint owns the load lifecycle — " +
-      "statuses advance automatically from driver GPS and geofence events (PLANNED → AT_PICKUP → IN_TRANSIT → " +
-      "AT_DELIVERY → DELIVERED), so a status can never be hand-set or spoofed: every status you read from " +
-      "get_load_position is backed by the truck's recorded position. Do not call this to move a load along. " +
-      "To stop a load the user no longer needs, use cancel_load.",
-    inputSchema: {
-      loadNumber: z.string(),
-      status: z.enum(["PLANNED", "AT_PICKUP", "IN_TRANSIT", "AT_DELIVERY", "DELIVERED", "CANCELLED"]),
-    },
-  },
-  async ({ loadNumber, status }) => {
-    try {
-      return ok(await agent.updateStatus(loadNumber, status));
-    } catch (err) {
-      return fail(err);
-    }
-  },
-);
-
-server.registerTool(
-  "cancel_load",
-  {
-    title: "Cancel a load",
-    description:
-      "Cancel a load the user no longer needs: the status becomes CANCELLED and tracking stops — further driver pings " +
-      "are refused and the load leaves the driver app. Free" +
-      (walletMode ? " (the wallet signs a zero-value authorization to prove ownership; no transaction)" : "") +
-      ". Nothing is deleted: the load, its stops and the GPS track " +
-      "recorded so far stay readable. Money already spent on creating the load and on position reads is NOT refunded, " +
-      "so say that plainly if the user expects one. Idempotent: cancelling an already-cancelled load changes nothing. " +
-      "A DELIVERED load cannot be cancelled — that answers LoadAlreadyDelivered and retrying will not help.",
-    inputSchema: {
-      loadNumber: z.string(),
-    },
-  },
-  async ({ loadNumber }) => {
-    try {
-      return ok(await agent.cancelLoad(loadNumber));
-    } catch (err) {
-      return fail(err);
-    }
-  },
-);
-
-server.registerTool(
-  "get_pricing",
-  {
-    title: "Get operation prices",
-    description:
-      (walletMode
-        ? `Current USDC price list on ${networkKey} for agent operations (load_create, position_read, trip_stats, cancel), read from the server's x402 offers. Free — nothing is signed. `
-        : "Current USD price list for agent operations (load_create, position_read, trip_stats, cancel). Free. ") +
-      "Use when the user asks what an action costs, or before cost-sensitive bulk work.",
-    inputSchema: {},
-  },
-  async () => {
-    try {
-      return ok(await agent.getPricing());
-    } catch (err) {
-      return fail(err);
-    }
-  },
-);
-
 const ERC20_BALANCE_OF = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "account", type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
@@ -481,34 +336,310 @@ async function walletBalance() {
   };
 }
 
-server.registerTool(
-  "get_balance",
-  {
-    title: walletMode ? "Get wallet USDC balance" : "Get prepaid balance",
-    description: walletMode
-      ? `USDC held by the paying wallet on ${networkKey} — this is what pays for load creation (${COST.createShort}) and position/trip-stats reads (${COST.readShort}). ` +
-        "Free (one RPC read, nothing signed). Check it before creating loads if funds are in doubt, or when the user asks about the balance; " +
-        "returns the wallet address so the user knows where to send USDC."
-      : `The broker's prepaid USD balance that pays for load creation (${COST.createShort}) and position/trip-stats reads (${COST.readShort}). Free. ` +
-        "Check it before creating loads if funds are in doubt, or when the user asks about the balance.",
-    inputSchema: {},
-  },
-  async () => {
-    try {
-      return ok(walletMode ? await walletBalance() : await agent.getBalance());
-    } catch (err) {
-      if (walletMode && !(err instanceof PingPointAgentError)) {
-        return { isError: true, content: [{ type: "text" as const, text: `RpcError: could not read the USDC balance on ${networkKey}: ${(err as Error)?.message ?? err}` }] };
-      }
-      return fail(err);
-    }
-  },
-);
+/** One MCP server bound to one PingPoint client: stdio builds it once, HTTP once per request. */
+function createServer(agent: PingPointAgent): McpServer {
+  const server = new McpServer({ name: "pingpoint", version: "0.5.2" });
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
-console.error(
-  walletMode
-    ? `pingpoint-mcp: connected over stdio — wallet mode, payer ${walletAddress} on ${networkKey} (x402)`
-    : "pingpoint-mcp: connected over stdio — API key mode",
-);
+  server.registerTool(
+    "create_load",
+    {
+      title: "Create a freight load",
+      description:
+        (walletMode
+          ? "Create a freight load owned by your wallet and get a public tracking link plus a driver app link. "
+          : "Create a freight load under the broker account tied to your key and get a public tracking link plus a driver app link. ") +
+        `${COST.create} Use when the user wants to dispatch or register a new shipment. ` +
+        "Required: driverPhone (E.164 — the driver link is sent to this number by PingPoint), pickups and deliveries arrays; " +
+        "every stop needs address, city, state, zip (facilityName optional). A load takes 1-2 pickups and 1-3 deliveries; " +
+        "array order is the stop sequence and stops cannot be added later. Per stop, date is the window start and dateTo the " +
+        "window end — onTime is measured against the dateTo of the last delivery. " +
+        "Optional: shipperName, carrierName, equipmentType, customerRef (dedup key — re-sending the same customerRef returns the " +
+        "existing load instead of creating a duplicate), rate, miles, weight, truckNumber. " +
+        "Never call twice for the same shipment; when retrying after a failure pass the same idempotencyKey." +
+        (walletMode ? " Limit: 20 loads per 24 hours per wallet (RateLimited X402_DAILY_LIMIT beyond that)." : ""),
+      inputSchema: {
+        driverPhone: z.string().describe("Driver's phone in E.164, e.g. +14155551234. The load link is sent here."),
+        pickups: z.array(stopSchema).min(1).max(2).describe("Pickup stops in order. 1-2 per load."),
+        deliveries: z.array(stopSchema).min(1).max(3).describe("Delivery stops in order. 1-3 per load."),
+        shipperName: z.string().optional(),
+        carrierName: z.string().optional(),
+        equipmentType: z.string().optional().describe("e.g. VAN, REEFER, FLATBED"),
+        customerRef: z.string().optional().describe("Your reference (PO number). Also the dedup key."),
+        rate: z.number().optional().describe("Rate in USD, informational"),
+        miles: z.number().optional(),
+        weight: z.number().optional().describe("Cargo weight in pounds"),
+        truckNumber: z.string().optional().describe("Bind to a known truck as fallback driver resolution"),
+        idempotencyKey: z.string().optional().describe("Pass the same value on retries so the balance is charged at most once"),
+      },
+    },
+    async ({ idempotencyKey, ...input }) => {
+      try {
+        return ok(await agent.createLoad(input, { idempotencyKey }));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_load_position",
+    {
+      title: "Get load position",
+      description:
+        "Read a load's live state by load number: current status, GPS track (the 500 most recent points, oldest first; " +
+        "speed in mph, heading in degrees 0-359), stops with arrival/departure timestamps, " +
+        "on-time flag, distance covered over the full track (miles) and an ETA block for the next stop. " +
+        "Also shows the driver's side: driverTracking = NOT_BOUND (link never opened in the app), BOUND_SILENT (app bound, " +
+        "no position yet), DECLINED (driver refused location sharing, see declinedAt), REPORTING (positions arriving), " +
+        "PAUSED_BY_DRIVER (sharing paused from the app), null when no driver; plus inviteSentAt (driver-link SMS) and " +
+        "linkOpenedAt (link opened in a browser). Use these to explain a silent load instead of guessing from an empty track. " +
+        `${COST.read} ` +
+        (walletMode ? "Only loads created by this wallet are readable (another wallet's load answers 403). " : "") +
+        "Use when the user asks where a load is, how it is progressing, or whether the driver is sharing. " +
+        "Do not poll in a loop — every call is billed.",
+      inputSchema: {
+        loadNumber: z.string().describe("PingPoint load number, e.g. LD-2026-123456"),
+      },
+    },
+    async ({ loadNumber }) => {
+      try {
+        return ok(await agent.getPosition(loadNumber));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_trip_stats",
+    {
+      title: "Get trip summary stats",
+      description:
+        "Aggregated summary of a load's whole GPS trip, computed over every recorded ping: distance (miles), duration, " +
+        "average/max speed (mph), hard-acceleration and hard-braking counts, city/highway/parked/night shares (percent) " +
+        `and GPS coverage, plus first/last ping timestamps (UTC). ${COST.read} ` +
+        "Use for a COMPLETED (DELIVERED) load — when the user asks how a trip went, wants post-trip scoring, CO2/fuel " +
+        "estimation or detention evidence; on an in-progress load it returns the trip so far. " +
+        `Do NOT use this to find where the truck is right now — that is get_load_position (${COST.readShort}), which returns the live ` +
+        "position and ETA; get_trip_stats returns totals over the finished journey.",
+      inputSchema: {
+        loadNumber: z.string().describe("PingPoint load number, e.g. LD-2026-123456"),
+      },
+    },
+    async ({ loadNumber }) => {
+      try {
+        return ok(await agent.getTripStats(loadNumber));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_load_status",
+    {
+      title: "Update load status (not available — statuses are GPS-verified)",
+      description:
+        "Not part of the API: every call returns 501 OPERATION_NOT_AVAILABLE. PingPoint owns the load lifecycle — " +
+        "statuses advance automatically from driver GPS and geofence events (PLANNED → AT_PICKUP → IN_TRANSIT → " +
+        "AT_DELIVERY → DELIVERED), so a status can never be hand-set or spoofed: every status you read from " +
+        "get_load_position is backed by the truck's recorded position. Do not call this to move a load along. " +
+        "To stop a load the user no longer needs, use cancel_load.",
+      inputSchema: {
+        loadNumber: z.string(),
+        status: z.enum(["PLANNED", "AT_PICKUP", "IN_TRANSIT", "AT_DELIVERY", "DELIVERED", "CANCELLED"]),
+      },
+    },
+    async ({ loadNumber, status }) => {
+      try {
+        return ok(await agent.updateStatus(loadNumber, status));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "cancel_load",
+    {
+      title: "Cancel a load",
+      description:
+        "Cancel a load the user no longer needs: the status becomes CANCELLED and tracking stops — further driver pings " +
+        "are refused and the load leaves the driver app. Free" +
+        (walletMode ? " (the wallet signs a zero-value authorization to prove ownership; no transaction)" : "") +
+        ". Nothing is deleted: the load, its stops and the GPS track " +
+        "recorded so far stay readable. Money already spent on creating the load and on position reads is NOT refunded, " +
+        "so say that plainly if the user expects one. Idempotent: cancelling an already-cancelled load changes nothing. " +
+        "A DELIVERED load cannot be cancelled — that answers LoadAlreadyDelivered and retrying will not help.",
+      inputSchema: {
+        loadNumber: z.string(),
+      },
+    },
+    async ({ loadNumber }) => {
+      try {
+        return ok(await agent.cancelLoad(loadNumber));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_pricing",
+    {
+      title: "Get operation prices",
+      description:
+        (walletMode
+          ? `Current USDC price list on ${networkKey} for agent operations (load_create, position_read, trip_stats, cancel), read from the server's x402 offers. Free — nothing is signed. `
+          : "Current USD price list for agent operations (load_create, position_read, trip_stats, cancel). Free. ") +
+        "Use when the user asks what an action costs, or before cost-sensitive bulk work.",
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        return ok(await agent.getPricing());
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_balance",
+    {
+      title: walletMode ? "Get wallet USDC balance" : "Get prepaid balance",
+      description: walletMode
+        ? `USDC held by the paying wallet on ${networkKey} — this is what pays for load creation (${COST.createShort}) and position/trip-stats reads (${COST.readShort}). ` +
+          "Free (one RPC read, nothing signed). Check it before creating loads if funds are in doubt, or when the user asks about the balance; " +
+          "returns the wallet address so the user knows where to send USDC."
+        : `The broker's prepaid USD balance that pays for load creation (${COST.createShort}) and position/trip-stats reads (${COST.readShort}). Free. ` +
+          "Check it before creating loads if funds are in doubt, or when the user asks about the balance.",
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        return ok(walletMode ? await walletBalance() : await agent.getBalance());
+      } catch (err) {
+        if (walletMode && !(err instanceof PingPointAgentError)) {
+          return { isError: true, content: [{ type: "text" as const, text: `RpcError: could not read the USDC balance on ${networkKey}: ${(err as Error)?.message ?? err}` }] };
+        }
+        return fail(err);
+      }
+    },
+  );
+
+  return server;
+}
+
+/** Bearer token from the Authorization header, or null. */
+function bearerKey(req: IncomingMessage): string | null {
+  const m = /^Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? "");
+  return m ? m[1] : null;
+}
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error("request body too large"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(Object.assign(new Error("body is not valid JSON"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function jsonRpcError(res: ServerResponse, status: number, code: number, message: string, headers: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
+  res.end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }));
+}
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, Mcp-Protocol-Version",
+};
+
+async function handleHttp(req: IncomingMessage, res: ServerResponse) {
+  for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
+  const path = (req.url ?? "/").split("?")[0];
+  if (path === "/healthz") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, transport: "streamable-http", version: "0.5.2" }));
+    return;
+  }
+  if (path !== "/mcp") return jsonRpcError(res, 404, -32601, "Not found — the MCP endpoint is POST /mcp");
+  if (req.method === "OPTIONS") {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  // Stateless server: no sessions to resume (GET) or terminate (DELETE).
+  if (req.method !== "POST") return jsonRpcError(res, 405, -32000, "Method not allowed — this server is stateless, use POST", { Allow: "POST, OPTIONS" });
+
+  let body: unknown;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return jsonRpcError(res, (err as any).status ?? 400, -32700, `Parse error: ${(err as Error).message}`);
+  }
+  const key = bearerKey(req);
+  const messages = Array.isArray(body) ? body : [body];
+  const callsTool = messages.some((m: any) => m?.method === "tools/call");
+  if (callsTool && !key) {
+    return jsonRpcError(
+      res,
+      401,
+      -32001,
+      "Unauthorized: send your PingPoint agent key as `Authorization: Bearer sup_agent_…` (cabinet → Integrations → Agent API).",
+    );
+  }
+
+  // Discovery without a key still needs a client to build the server; it is never called.
+  const client = new PingPointAgent({ apiKey: key ?? "sup_agent_discovery", baseUrl });
+  const server = createServer(client);
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on("close", () => {
+    void transport.close();
+    void server.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, body);
+}
+
+if (httpPort !== null) {
+  const host = process.env.PINGPOINT_HTTP_HOST || "127.0.0.1";
+  createHttpServer((req, res) => {
+    handleHttp(req, res).catch((err) => {
+      console.error(`pingpoint-mcp: ${req.method} ${req.url} failed: ${(err as Error)?.message ?? err}`);
+      if (!res.headersSent) jsonRpcError(res, 500, -32603, "Internal error");
+      else res.end();
+    });
+  }).listen(httpPort, host, () => {
+    console.error(`pingpoint-mcp: Streamable HTTP on http://${host}:${httpPort}/mcp — API key per request (Authorization: Bearer)`);
+  });
+} else {
+  const server = createServer(agent!);
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(
+    walletMode
+      ? `pingpoint-mcp: connected over stdio — wallet mode, payer ${walletAddress} on ${networkKey} (x402)`
+      : "pingpoint-mcp: connected over stdio — API key mode",
+  );
+}

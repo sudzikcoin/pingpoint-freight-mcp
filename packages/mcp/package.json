@@ -1,6 +1,6 @@
 {
   "name": "@suverselabs/pingpoint-mcp",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "MCP server for freight tracking: your AI agent creates a load, the driver joins from an SMS link, then the agent reads live truck GPS, stop timeline, ETA and post-trip stats, or cancels it. API key or pay per call in USDC on Arc, Base or Solana (x402).",
   "mcpName": "io.github.sudzikcoin/pingpoint",
   "license": "MIT",
