@@ -98,28 +98,29 @@ const pos = await pp.getPosition("LD-2026-042317");
 Once the load is DELIVERED (works mid-trip too — returns the trip so far):
 
 ```ts
-const trip = await pp.getTripStats("LD-2026-648319"); // $0.02
+const trip = await pp.getTripStats("LD-2026-510889"); // $0.02
 ```
+
+A real response from a delivered load, shortened.
 
 ```json
 {
-  "loadNumber": "LD-2026-648319",
-  "loadId": "927741bc-dfd0-41ba-9e99-5c5031c756f9",
+  "loadNumber": "LD-2026-510889",
+  "loadId": "0eb43aff-6b02-43db-b43b-041fbecbf5c3",
   "stats": {
-    "dataPoints": 4785,
-    "durationSeconds": 69329,
-    "estimatedDistanceMiles": 486.591,
-    "avgSpeedMph": 25.27,
-    "maxSpeedMph": 88.22,
-    "hardAccelCount": 280,
-    "hardBrakeCount": 168,
-    "cityMilesPct": 9.96,
-    "highwayMilesPct": 88.65,
-    "parkedTimePct": 53.65,
-    "nightPct": 44.7,
+    "dataPoints": 5679,
+    "durationSeconds": 88277,
+    "estimatedDistanceMiles": 694.918,
+    "avgSpeedMph": 28.34,
+    "maxSpeedMph": 72.7,
+    …
+    "cityMilesPct": 6.05,
+    "highwayMilesPct": 92.89,
+    "parkedTimePct": 49.99,
+    "nightPct": 38.28,
     "coveragePct": 100,
-    "firstAt": "2026-08-18T16:53:25.000Z",
-    "lastAt": "2026-08-19T12:08:54.000Z"
+    "firstAt": "2026-08-27T13:53:27.000Z",
+    "lastAt": "2026-08-28T14:24:44.000Z"
   }
 }
 ```
