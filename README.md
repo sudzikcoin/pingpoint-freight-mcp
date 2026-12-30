@@ -37,13 +37,13 @@ PingPoint texts the driver a link automatically. The link opens onboarding: inst
 
 The phone stays the gateway for both channels — the dongle talks to the app, not to the network. The point of two sources is that they fail differently: the dongle keeps positions coming for as long as the engine runs even when the phone's GPS can't get a fix or the OS has throttled background geolocation. Dongle frames also carry their own timestamps, taken from the frame itself rather than the moment of upload — so when a buffered backlog is flushed after an offline stretch, the recorded times are the real ones.
 
-### 4. Statuses advance from geofences — never from a keyboard
+### 4. Statuses advance from geofences and the driver's stop marks
 
 Every pickup and delivery stop gets a geofence. Entering the pickup zone moves the load to `AT_PICKUP`, leaving it moves to `IN_TRANSIT`, entering the delivery zone to `AT_DELIVERY` — and `DELIVERED` is set when the truck **departs** the final delivery zone, not on arrival. Stop `arrivedAt` / `departedAt` timestamps come from the same geofence events.
 
 On a multi-stop load only the ends move the status: departing the **first** stop sets `IN_TRANSIT`, arriving at the **last** sets `AT_DELIVERY` and departing it sets `DELIVERED` — whatever the type of that stop. Middle stops record their own timestamps and leave the load's status alone.
 
-External status writes **don't exist**: `PATCH …/status` answers `501 OPERATION_NOT_AVAILABLE`. This is a data-integrity guarantee, not a missing feature — a status you read was never hand-set by anyone; there is recorded position behind it. Delivery confirmation is likewise not a vendor operation: it belongs to the carrier flow, where the carrier files the BOL over Telegram. A load you no longer need is stopped with `cancel_load`.
+External status writes **don't exist**: `PATCH …/status` answers `501 OPERATION_NOT_AVAILABLE`. This is a data-integrity guarantee, not a missing feature. Statuses change from GPS and geofence events, or when the driver marks a stop in the app. They cannot be changed through the API. Delivery confirmation is likewise not a vendor operation: it belongs to the carrier flow, where the carrier files the BOL over Telegram. A load you no longer need is stopped with `cancel_load`.
 
 ### 5. Reading it back
 

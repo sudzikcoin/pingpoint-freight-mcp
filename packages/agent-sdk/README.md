@@ -40,7 +40,7 @@ Required on create: `driverPhone` (E.164) and the `pickups` / `deliveries` array
 | `getPricing()` | Current USD price list | `{ currency, prices }` | free |
 | `getBalance()` | Prepaid balance | `{ currency, balanceUsd }` | free |
 
-**Why `updateStatus` answers 501.** PingPoint drives load statuses itself, from driver GPS and geofence events, so external status writes don't exist. Treat that as a data-integrity guarantee: a status you read was never hand-set by anyone; it is backed by actually recorded position. The method is kept only so a caller that tries it gets a typed error instead of a mystery. Delivery confirmation is likewise not a vendor operation — it belongs to the carrier flow, where the carrier files the BOL over Telegram.
+**Why `updateStatus` answers 501.** External status writes don't exist. Statuses change from GPS and geofence events, or when the driver marks a stop in the app. They cannot be changed through the API. The method is kept only so a caller that tries it gets a typed error instead of a mystery. Delivery confirmation is likewise not a vendor operation — it belongs to the carrier flow, where the carrier files the BOL over Telegram.
 
 **Stops.** A load carries 1–2 pickups and 1–3 deliveries; array order is the stop sequence. Each stop takes an optional window: `date` (start) and `dateTo` (end). The end matters — `onTime` and `delayMinutes` are measured against the `dateTo` of the **last** delivery, so without it both stay `null`. Stops are fixed at creation: there is no add-stop call, and a load cannot be edited afterwards.
 

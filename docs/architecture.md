@@ -59,7 +59,7 @@ All timestamps are UTC ISO 8601.
 
 ## Why statuses can't be written from outside
 
-`PATCH /v1/agent/loads/{loadNumber}/status` always answers `501 OPERATION_NOT_AVAILABLE`. This is deliberate. If external writers could set statuses, a status would mean "someone said so". Without that door, a status means "the recorded position implies so" — every `AT_PICKUP`, `IN_TRANSIT`, `DELIVERED` you read is backed by GPS and geofence events, never by a keyboard. There is no manual affordance at all: delivery confirmation belongs to the carrier flow (the carrier files the BOL over Telegram) and answers `501` on this surface too. The only lifecycle call a vendor makes is `cancel_load`, and it can only stop a load — never mark one done.
+`PATCH /v1/agent/loads/{loadNumber}/status` always answers `501 OPERATION_NOT_AVAILABLE`. This is deliberate. If external writers could set statuses, a status would mean "someone said so". Statuses change from GPS and geofence events, or when the driver marks a stop in the app. They cannot be changed through the API. Delivery confirmation belongs to the carrier flow (the carrier files the BOL over Telegram) and answers `501` on this surface too. The only lifecycle call a vendor makes is `cancel_load`, and it can only stop a load — never mark one done.
 
 For the consumer this converts load status from a claim into evidence — useful when the status feeds automated billing, detention disputes or customer notifications.
 

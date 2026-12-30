@@ -8,7 +8,7 @@
 
 ## Why it doesn't exist
 
-PingPoint owns the load lifecycle. Statuses advance automatically from driver GPS and geofence events (`PLANNED → AT_PICKUP → IN_TRANSIT → AT_DELIVERY → DELIVERED`), so a status can never be hand-set or spoofed: every status you read from [`get_load_position`](get_load_position.md) is backed by the truck's recorded position. See [architecture](../architecture.md) for how the geofence engine drives transitions.
+PingPoint owns the load lifecycle (`PLANNED → AT_PICKUP → IN_TRANSIT → AT_DELIVERY → DELIVERED`). Statuses change from GPS and geofence events, or when the driver marks a stop in the app. They cannot be changed through the API. See [architecture](../architecture.md) for how the geofence engine drives transitions.
 
 ## What to do instead
 
